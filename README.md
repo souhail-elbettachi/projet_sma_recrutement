@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Systèmes multi-agents pour une décision collective
 
 Cas d'étude : l'aide à la décision dans le recrutement. Cinq agents SPADE évaluent,
@@ -73,3 +74,6 @@ Ordre du classement : admissibilité, consensus, score de la méthode choisie
 - Les données de démonstration ont été construites pour provoquer un désaccord.
 - Les notes d'entretien sont saisies par une personne et héritent de ses biais.
 - Données fictives uniquement ; un usage réel relèverait notamment de la loi 09-08.
+=======
+# projet_sma_recrutement
+>>>>>>> 05ad88562a263865608394100848ac55a36c15c6
