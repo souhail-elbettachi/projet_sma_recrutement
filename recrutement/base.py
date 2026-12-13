@@ -1,0 +1,103 @@
+"""Persistance SQLite. Les profils sont stockés en JSON."""
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+# Champs visibles par chaque agent (cloisonnement des informations).
+# Le nom du candidat n'en fait jamais partie.
+CHAMPS_POSTE = {
+    "technique": ["competences"],
+    "experience": ["experience_min", "themes_projets"],
+    "formation": ["niveau_etudes", "domaines_formation"],
+    "comportemental": ["qualites"],
+}
+CHAMPS_CANDIDAT = {
+    "technique": ["competences"],
+    "experience": ["annees_experience", "projets"],
+    "formation": ["niveau_etudes", "domaine_etudes", "certifications"],
+    "comportemental": ["entretien"],
+}
+
+
+def chemin_base() -> Path:
+    return Path(os.environ.get("BASE_RECRUTEMENT", Path(__file__).parent.parent / "recrutement.db"))
+
+
+@contextmanager
+def connexion():
+    cnx = sqlite3.connect(chemin_base(), timeout=10)
+    cnx.row_factory = sqlite3.Row
+    cnx.executescript(
+        """
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE IF NOT EXISTS postes (id INTEGER PRIMARY KEY AUTOINCREMENT, titre TEXT NOT NULL, donnees TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS candidats (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            poste_id INTEGER NOT NULL REFERENCES postes(id) ON DELETE CASCADE, nom TEXT NOT NULL, donnees TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, titre TEXT NOT NULL,
+            date TEXT NOT NULL, resultat TEXT NOT NULL);
+        """
+    )
+    try:
+        with cnx:
+            yield cnx
+    finally:
+        cnx.close()
+
+
+def ajouter_poste(titre: str, donnees: dict) -> int:
+    with connexion() as c:
+        return c.execute("INSERT INTO postes (titre, donnees) VALUES (?, ?)", (titre, json.dumps(donnees))).lastrowid
+
+
+def ajouter_candidat(poste_id: int, nom: str, donnees: dict) -> int:
+    with connexion() as c:
+        requete = "INSERT INTO candidats (poste_id, nom, donnees) VALUES (?, ?, ?)"
+        return c.execute(requete, (poste_id, nom, json.dumps(donnees))).lastrowid
+
+
+def postes() -> list:
+    with connexion() as c:
+        return [{"id": r["id"], "titre": r["titre"], **json.loads(r["donnees"])} for r in c.execute("SELECT * FROM postes")]
+
+
+def candidats(poste_id: int) -> list:
+    with connexion() as c:
+        lignes = c.execute("SELECT * FROM candidats WHERE poste_id = ?", (poste_id,))
+        return [{"id": r["id"], "nom": r["nom"], **json.loads(r["donnees"])} for r in lignes]
+
+
+def supprimer(table: str, identifiant: int) -> None:
+    if table not in ("postes", "candidats"):
+        raise ValueError("Table inconnue")
+    with connexion() as c:
+        c.execute(f"DELETE FROM {table} WHERE id = ?", (identifiant,))
+
+
+def vue_agent(poste_id: int, agent: str) -> tuple:
+    """Ce qu'un agent a le droit de lire : son domaine uniquement, sans les noms."""
+    with connexion() as c:
+        poste = json.loads(c.execute("SELECT donnees FROM postes WHERE id = ?", (poste_id,)).fetchone()[0])
+        lignes = c.execute("SELECT id, donnees FROM candidats WHERE poste_id = ?", (poste_id,)).fetchall()
+    vue_poste = {k: poste[k] for k in CHAMPS_POSTE[agent]}
+    vue_candidats = {}
+    for ligne in lignes:
+        donnees = json.loads(ligne["donnees"])
+        vue_candidats[f"C{ligne['id']}"] = {k: donnees[k] for k in CHAMPS_CANDIDAT[agent]}
+    return vue_poste, vue_candidats
+
+
+def enregistrer_session(titre: str, resultat: dict) -> int:
+    with connexion() as c:
+        requete = "INSERT INTO sessions (titre, date, resultat) VALUES (?, ?, ?)"
+        date = datetime.now().isoformat(sep=" ", timespec="seconds")
+        return c.execute(requete, (titre, date, json.dumps(resultat))).lastrowid
+
+
+def sessions() -> list:
+    with connexion() as c:
+        lignes = c.execute("SELECT * FROM sessions ORDER BY id DESC")
+        return [{"id": r["id"], "titre": r["titre"], "date": r["date"], **json.loads(r["resultat"])} for r in lignes]
