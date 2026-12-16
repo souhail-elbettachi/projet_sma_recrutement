@@ -7,6 +7,10 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+# Catégories de postes (la catégorie sert à filtrer l'affichage ; les agents ne la voient pas).
+CATEGORIES = ["Informatique", "Finance", "Marketing", "Ressources humaines", "Ingénierie", "Autre"]
+CATEGORIE_DEFAUT = "Autre"
+
 # Champs visibles par chaque agent (cloisonnement des informations).
 # Le nom du candidat n'en fait jamais partie.
 CHAMPS_POSTE = {
@@ -39,6 +43,7 @@ def connexion():
             poste_id INTEGER NOT NULL REFERENCES postes(id) ON DELETE CASCADE, nom TEXT NOT NULL, donnees TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, titre TEXT NOT NULL,
             date TEXT NOT NULL, resultat TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS meta (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
         """
     )
     try:
@@ -59,15 +64,27 @@ def ajouter_candidat(poste_id: int, nom: str, donnees: dict) -> int:
         return c.execute(requete, (poste_id, nom, json.dumps(donnees))).lastrowid
 
 
-def postes() -> list:
+def postes(categorie: str | None = None) -> list:
+    """Tous les postes, ou seulement ceux d'une catégorie. Les anciens postes sans catégorie sont « Autre »."""
     with connexion() as c:
-        return [{"id": r["id"], "titre": r["titre"], **json.loads(r["donnees"])} for r in c.execute("SELECT * FROM postes")]
+        lignes = c.execute("SELECT * FROM postes")
+        tous = [{"id": r["id"], "titre": r["titre"], "categorie": CATEGORIE_DEFAUT, **json.loads(r["donnees"])}
+                for r in lignes]
+    return [p for p in tous if categorie is None or p["categorie"] == categorie]
 
 
-def candidats(poste_id: int) -> list:
+def categories_presentes() -> list:
+    """Catégories qui ont au moins un poste, dans l'ordre de CATEGORIES."""
+    presentes = {p["categorie"] for p in postes()}
+    return sorted(presentes, key=lambda c: (CATEGORIES.index(c) if c in CATEGORIES else len(CATEGORIES), c))
+
+
+def candidats(poste_id: int, ids: list | None = None) -> list:
+    """Candidats d'un poste ; `ids` restreint la liste aux candidats choisis."""
     with connexion() as c:
         lignes = c.execute("SELECT * FROM candidats WHERE poste_id = ?", (poste_id,))
-        return [{"id": r["id"], "nom": r["nom"], **json.loads(r["donnees"])} for r in lignes]
+        return [{"id": r["id"], "nom": r["nom"], **json.loads(r["donnees"])}
+                for r in lignes if ids is None or r["id"] in ids]
 
 
 def supprimer(table: str, identifiant: int) -> None:
@@ -77,14 +94,18 @@ def supprimer(table: str, identifiant: int) -> None:
         c.execute(f"DELETE FROM {table} WHERE id = ?", (identifiant,))
 
 
-def vue_agent(poste_id: int, agent: str) -> tuple:
-    """Ce qu'un agent a le droit de lire : son domaine uniquement, sans les noms."""
+def vue_agent(poste_id: int, agent: str, ids: list | None = None) -> tuple:
+    """Ce qu'un agent a le droit de lire : son domaine uniquement, sans les noms.
+
+    `ids` restreint la vue aux candidats choisis par le recruteur (tous si absent)."""
     with connexion() as c:
         poste = json.loads(c.execute("SELECT donnees FROM postes WHERE id = ?", (poste_id,)).fetchone()[0])
         lignes = c.execute("SELECT id, donnees FROM candidats WHERE poste_id = ?", (poste_id,)).fetchall()
     vue_poste = {k: poste[k] for k in CHAMPS_POSTE[agent]}
     vue_candidats = {}
     for ligne in lignes:
+        if ids is not None and ligne["id"] not in ids:
+            continue
         donnees = json.loads(ligne["donnees"])
         vue_candidats[f"C{ligne['id']}"] = {k: donnees[k] for k in CHAMPS_CANDIDAT[agent]}
     return vue_poste, vue_candidats
@@ -101,3 +122,14 @@ def sessions() -> list:
     with connexion() as c:
         lignes = c.execute("SELECT * FROM sessions ORDER BY id DESC")
         return [{"id": r["id"], "titre": r["titre"], "date": r["date"], **json.loads(r["resultat"])} for r in lignes]
+
+
+def meta(cle: str) -> str | None:
+    with connexion() as c:
+        ligne = c.execute("SELECT valeur FROM meta WHERE cle = ?", (cle,)).fetchone()
+    return ligne[0] if ligne else None
+
+
+def definir_meta(cle: str, valeur: str) -> None:
+    with connexion() as c:
+        c.execute("INSERT OR REPLACE INTO meta (cle, valeur) VALUES (?, ?)", (cle, valeur))
