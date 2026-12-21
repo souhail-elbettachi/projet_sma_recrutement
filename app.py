@@ -1,5 +1,6 @@
 """Interface graphique :  streamlit run app.py"""
 
+import random
 import subprocess
 import sys
 from pathlib import Path
@@ -20,13 +21,29 @@ def liste(texte: str) -> list:
     return [x.strip() for x in texte.split(",") if x.strip()]
 
 
+def filtre_categorie(cle: str):
+    """Liste déroulante des catégories qui ont des postes ; renvoie None pour « Toutes »."""
+    choix = st.selectbox("Catégorie", ["Toutes"] + base.categories_presentes(), key=cle)
+    return None if choix == "Toutes" else choix
+
+
 def page_postes():
     st.header("Postes à pourvoir")
-    if st.button("Charger les données de démonstration"):
-        demonstration.charger()
-        st.success("Poste et candidats fictifs ajoutés.")
-    for p in base.postes():
-        with st.expander(p["titre"]):
+    with st.expander("Données de démonstration"):
+        st.caption("Le scénario pédagogique est écrit pour provoquer des désaccords. "
+                   "Les données aléatoires servent à tester vite : une graine donne toujours les mêmes données.")
+        if st.button("Charger le scénario pédagogique (4 candidats)"):
+            demonstration.charger()
+            st.success("Poste et candidats fictifs ajoutés.")
+        gauche, droite = st.columns(2)
+        nombre = gauche.number_input("Candidats par poste", 2, 30, 8)
+        graine = droite.number_input("Graine (0 = au hasard)", 0, 99999, 0)
+        if st.button("Générer des postes et des candidats aléatoires"):
+            ids = demonstration.charger_aleatoire(int(nombre), int(graine) or None)
+            st.success(f"{len(ids)} postes ajoutés, avec {int(nombre)} candidats fictifs chacun.")
+    categorie = filtre_categorie("cat_postes")
+    for p in base.postes(categorie):
+        with st.expander(f"{p['titre']} · {p['categorie']}"):
             st.write("**Compétences :** " + ", ".join(
                 f"{n} (niveau {e['niveau']}{', obligatoire' if e['obligatoire'] else ''})"
                 for n, e in p["competences"].items()))
@@ -39,6 +56,7 @@ def page_postes():
     st.subheader("Ajouter un poste")
     with st.form("poste", clear_on_submit=False):
         titre = st.text_input("Intitulé du poste")
+        categorie_poste = st.selectbox("Catégorie du poste", base.CATEGORIES)
         st.caption("Compétences techniques (laissez vides les lignes inutiles)")
         lignes = []
         for i in range(6):
@@ -60,35 +78,58 @@ def page_postes():
                 st.error("Indiquez un intitulé et au moins une compétence.")
             else:
                 base.ajouter_poste(titre.strip(), {
-                    "competences": competences, "experience_min": experience, "themes_projets": liste(themes),
+                    "categorie": categorie_poste, "competences": competences, "experience_min": experience, "themes_projets": liste(themes),
                     "niveau_etudes": niveau, "domaines_formation": liste(domaines),
                     "qualites": qualites, "poids": poids})
                 st.success("Poste enregistré.")
                 st.rerun()
 
 
-def choisir_poste():
-    postes = base.postes()
+def choisir_poste(categorie=None):
+    postes = base.postes(categorie)
     if not postes:
-        st.info("Créez d'abord un poste (ou chargez la démonstration) dans la page « Postes ».")
+        st.info("Aucun poste dans cette catégorie." if categorie else
+                "Créez d'abord un poste (ou chargez la démonstration) dans la page « Postes ».")
         return None
     return st.selectbox("Poste", postes, format_func=lambda p: f"{p['titre']} (n° {p['id']})")
 
 
+def afficher_candidat(c: dict):
+    with st.expander(c["nom"]):
+        st.write("**Compétences :** " + ", ".join(f"{n} {v}/5" for n, v in c["competences"].items()))
+        st.write(f"**Expérience :** {c['annees_experience']:g} an(s) · **Études :** Bac+{c['niveau_etudes']} "
+                 f"{c['domaine_etudes']}")
+        st.write("**Entretien :** " + ", ".join(f"{QUALITES[k]} {v}/5" for k, v in c["entretien"].items()))
+        if st.button("Supprimer", key=f"sc{c['id']}"):
+            base.supprimer("candidats", c["id"])
+            st.rerun()
+
+
 def page_candidats():
     st.header("Candidats")
-    poste = choisir_poste()
-    if not poste:
+    if not base.postes():
+        st.info("Créez d'abord un poste (ou chargez la démonstration) dans la page « Postes ».")
         return
-    for c in base.candidats(poste["id"]):
-        with st.expander(c["nom"]):
-            st.write("**Compétences :** " + ", ".join(f"{n} {v}/5" for n, v in c["competences"].items()))
-            st.write(f"**Expérience :** {c['annees_experience']:g} an(s) · **Études :** Bac+{c['niveau_etudes']} "
-                     f"{c['domaine_etudes']}")
-            st.write("**Entretien :** " + ", ".join(f"{QUALITES[k]} {v}/5" for k, v in c["entretien"].items()))
-            if st.button("Supprimer", key=f"sc{c['id']}"):
-                base.supprimer("candidats", c["id"])
-                st.rerun()
+    gauche, droite = st.columns(2)
+    with gauche:
+        categorie = filtre_categorie("cat_candidats")
+    with droite:
+        poste = st.selectbox("Poste", [None] + base.postes(categorie), format_func=lambda p: (
+            "Tous les postes" + (f" · {categorie}" if categorie else "") if p is None
+            else f"{p['titre']} (n° {p['id']})"))
+    for p in ([poste] if poste else base.postes(categorie)):
+        liste_candidats = base.candidats(p["id"])
+        st.subheader(f"{p['titre']} · {p['categorie']} ({len(liste_candidats)} candidat(s))")
+        for c in liste_candidats:
+            afficher_candidat(c)
+    if not poste:
+        st.info("Choisissez un poste précis pour ajouter des candidats.")
+        return
+
+    nombre = st.number_input("Nombre de candidats aléatoires à ajouter", 1, 30, 5, key=f"na{poste['id']}")
+    if st.button("Ajouter des candidats aléatoires", key=f"ba{poste['id']}"):
+        demonstration.ajouter_candidats_aleatoires(poste["id"], int(nombre), random.Random())
+        st.rerun()
 
     st.subheader("Ajouter un candidat")
     with st.form("candidat", clear_on_submit=True):
@@ -116,16 +157,30 @@ def page_candidats():
 
 def page_evaluation():
     st.header("Lancer une évaluation collective")
-    poste = choisir_poste()
+    if not base.postes():
+        st.info("Créez d'abord un poste (ou chargez la démonstration) dans la page « Postes ».")
+        return
+    poste = choisir_poste(filtre_categorie("cat_evaluation"))
     if not poste:
         return
-    nombre = len(base.candidats(poste["id"]))
-    st.write(f"{nombre} candidat(s) enregistré(s) pour ce poste.")
+    inscrits = base.candidats(poste["id"])
+    st.write(f"{len(inscrits)} candidat(s) enregistré(s) pour ce poste.")
+    tous = st.checkbox("Comparer tous les candidats", value=True, key=f"tous{poste['id']}")
+    if tous:
+        retenus = inscrits
+    else:
+        noms = {c["id"]: c["nom"] for c in inscrits}
+        choisis = st.multiselect("Candidats à comparer", list(noms), format_func=noms.get, key=f"sel{poste['id']}")
+        retenus = [c for c in inscrits if c["id"] in choisis]
+    nombre = len(retenus)
+    st.write(f"{nombre} candidat(s) sélectionné(s).")
     if st.button("Démarrer les agents", type="primary", disabled=nombre < 2):
         with st.spinner("Les agents évaluent, négocient et votent…"):
             try:
-                execution = subprocess.run([sys.executable, str(RACINE / "lancer_session.py"), str(poste["id"])],
-                                           capture_output=True, text=True, timeout=90, cwd=RACINE)
+                identifiants = [] if tous else [str(c["id"]) for c in retenus]
+                execution = subprocess.run(
+                    [sys.executable, str(RACINE / "lancer_session.py"), str(poste["id"]), *identifiants],
+                    capture_output=True, text=True, timeout=90, cwd=RACINE)
             except subprocess.TimeoutExpired:
                 st.error("La session a dépassé le délai autorisé.")
                 return
@@ -136,7 +191,7 @@ def page_evaluation():
             st.success("Session terminée. Ouvrez la page « Résultats ».")
             st.session_state["derniere"] = int(execution.stdout.strip().splitlines()[-1])
     if nombre < 2:
-        st.info("Il faut au moins deux candidats.")
+        st.info("Sélectionnez au moins deux candidats.")
 
 
 def graphique(series: dict, noms: dict, titre: str):
@@ -162,6 +217,7 @@ def page_resultats():
     s = st.selectbox("Session", historique, index=index,
                      format_func=lambda s: f"n° {s['id']} · {s['titre']} · {s['date']}")
     noms, poids, exclus = s["noms"], s["poids"], s["inadmissibles"]
+    st.caption(f"Catégorie : {s.get('categorie', base.CATEGORIE_DEFAUT)} · {len(noms)} candidat(s) comparé(s)")
     methode = st.radio("Méthode de décision", list(METHODES), format_func=lambda m: METHODES[m][0], horizontal=True)
     final = classer(methode, s["finales"], poids, exclus, s["consensus"])
     gagnant = final[0][0]
@@ -244,6 +300,10 @@ def page_resultats():
 
 
 st.set_page_config(page_title="Décision collective", page_icon="🧭", layout="wide")
+if base.meta("demo_initiale") is None:  # premier lancement : de quoi tester tout de suite
+    if not base.postes():
+        demonstration.charger_tout(graine=2026)
+    base.definir_meta("demo_initiale", "1")
 st.title("Système multi-agents d'aide au recrutement")
 PAGES = {"Postes": page_postes, "Candidats": page_candidats, "Évaluation": page_evaluation, "Résultats": page_resultats}
 choix = st.sidebar.radio("Menu", list(PAGES))

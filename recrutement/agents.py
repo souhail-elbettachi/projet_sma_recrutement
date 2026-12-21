@@ -69,10 +69,11 @@ class Courrier:
 class AgentEvaluateur(Agent):
     """Agent autonome : lit son domaine, se forge une opinion, négocie et vote."""
 
-    def __init__(self, nom: str, poste_id: int):
+    def __init__(self, nom: str, poste_id: int, ids: list | None = None):
         super().__init__(adresse(nom), MOT_DE_PASSE)
         self.nom = nom
         self.poste_id = poste_id
+        self.ids = ids  # candidats retenus (None = tous)
 
     class Participer(CyclicBehaviour):
         async def on_start(self):
@@ -97,7 +98,7 @@ class AgentEvaluateur(Agent):
 
             # 1. Évaluation indépendante
             await self.courrier.recevoir("demande", 0, 1)
-            poste, profils = base.vue_agent(self.agent.poste_id, nom)
+            poste, profils = base.vue_agent(self.agent.poste_id, nom, self.agent.ids)
             evaluations = {c: EVALUATEURS[nom](poste, p) for c, p in profils.items()}
             moi = Raisonnement(nom, evaluations)
 
@@ -216,9 +217,11 @@ class AgentCoordinateur(Agent):
         self.add_behaviour(self.animation)
 
 
-async def executer(poste_id: int) -> dict:
-    """Démarre les cinq agents, attend la fin du protocole puis les arrête."""
-    evaluateurs = [AgentEvaluateur(nom, poste_id) for nom in AGENTS]
+async def executer(poste_id: int, ids: list | None = None) -> dict:
+    """Démarre les cinq agents, attend la fin du protocole puis les arrête.
+
+    `ids` : identifiants des candidats à comparer (tous les candidats du poste si absent)."""
+    evaluateurs = [AgentEvaluateur(nom, poste_id, ids) for nom in AGENTS]
     coordinateur = AgentCoordinateur()
     try:
         for agent in evaluateurs:

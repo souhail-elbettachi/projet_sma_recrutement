@@ -1,4 +1,6 @@
-"""Lance une session multi-agents :  python lancer_session.py <id_du_poste>
+"""Lance une session multi-agents :  python lancer_session.py <id_du_poste> [id_candidat ...]
+
+Sans identifiant de candidat, tous les candidats du poste sont comparés.
 
 La session tourne dans son propre processus, avec le serveur XMPP intégré à SPADE.
 """
@@ -11,9 +13,12 @@ from recrutement import base
 from recrutement.agents import executer
 
 
-def main(poste_id: int) -> int:
+def main(poste_id: int, ids: list | None = None) -> int:
     poste = next((p for p in base.postes() if p["id"] == poste_id), None)
-    candidats = base.candidats(poste_id)
+    candidats = base.candidats(poste_id, ids)
+    if ids is not None and len(candidats) != len(set(ids)):
+        print("Un des candidats choisis n'appartient pas à ce poste.", file=sys.stderr)
+        return 1
     if poste is None or len(candidats) < 2:
         print("Il faut un poste existant et au moins deux candidats.", file=sys.stderr)
         return 1
@@ -22,7 +27,7 @@ def main(poste_id: int) -> int:
 
     async def principal():
         try:
-            sortie["resultat"] = await executer(poste_id)
+            sortie["resultat"] = await executer(poste_id, ids)
         except Exception as erreur:
             sortie["erreur"] = str(erreur) or type(erreur).__name__
 
@@ -35,9 +40,10 @@ def main(poste_id: int) -> int:
     resultat = sortie["resultat"]
     resultat["noms"] = {f"C{c['id']}": c["nom"] for c in candidats}
     resultat["poids"] = poste["poids"]
+    resultat["categorie"] = poste["categorie"]
     print(base.enregistrer_session(poste["titre"], resultat))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(int(sys.argv[1])))
+    sys.exit(main(int(sys.argv[1]), [int(x) for x in sys.argv[2:]] or None))
