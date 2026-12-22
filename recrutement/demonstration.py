@@ -22,6 +22,7 @@ POSTE = {
     "themes_projets": ["web", "api", "données"],
     "niveau_etudes": 5,
     "domaines_formation": ["Informatique", "Génie logiciel"],
+    "certifications_utiles": ["AWS", "Azure", "Scrum", "Kubernetes"],
     "qualites": {"communication": 2, "travail_equipe": 3, "resolution_problemes": 3, "adaptabilite": 1},
     "poids": {"technique": 4, "experience": 3, "formation": 1, "comportemental": 2},
 }
@@ -63,6 +64,15 @@ def charger() -> int:
 # Données aléatoires
 # ---------------------------------------------------------------------------
 
+CERTIFICATIONS = {
+    "Informatique": ["AWS", "Azure", "Scrum", "Linux LPIC", "Kubernetes"],
+    "Finance": ["CFA niveau 1", "DSCG", "ACCA", "Excel avancé"],
+    "Marketing": ["Google Analytics", "HubSpot", "Meta Blueprint"],
+    "Ressources humaines": ["Droit social", "Gestion de la paie", "Coaching"],
+    "Ingénierie": ["PMP", "BIM", "Sécurité chantier"],
+}
+
+
 def _modele(titre, categorie, competences, experience_min, themes, niveau_etudes, domaines, qualites, poids):
     """competences : (nom, niveau requis, obligatoire) ; qualites et poids : tuples dans l'ordre des agents."""
     return titre, {
@@ -72,6 +82,7 @@ def _modele(titre, categorie, competences, experience_min, themes, niveau_etudes
         "themes_projets": themes,
         "niveau_etudes": niveau_etudes,
         "domaines_formation": domaines,
+        "certifications_utiles": CERTIFICATIONS.get(categorie, []),
         "qualites": dict(zip(QUALITES, qualites)),
         "poids": dict(zip(["technique", "experience", "formation", "comportemental"], poids)),
     }
@@ -111,13 +122,6 @@ MODELES = [
             (2, 3, 3, 2), (4, 3, 2, 2)),
 ]
 
-CERTIFICATIONS = {
-    "Informatique": ["AWS", "Azure", "Scrum", "Linux LPIC", "Kubernetes"],
-    "Finance": ["CFA niveau 1", "DSCG", "ACCA", "Excel avancé"],
-    "Marketing": ["Google Analytics", "HubSpot", "Meta Blueprint"],
-    "Ressources humaines": ["Droit social", "Gestion de la paie", "Coaching"],
-    "Ingénierie": ["PMP", "BIM", "Sécurité chantier"],
-}
 DOMAINES_HORS = ["Droit", "Biologie", "Lettres", "Gestion", "Physique"]
 
 PRENOMS = [
