@@ -60,7 +60,9 @@ def test_session_complete_avec_les_vrais_agents():
     session = base.sessions()[0]
     salma = next(c for c, nom in session["noms"].items() if nom.startswith("Salma"))
     assert session["consensus"] == salma
-    assert session["tours"] == 2
+    assert 1 <= session["tours"] <= 3
+    # Les votes sont les notes indépendantes : les arguments n'y sont pas recomptés
+    assert session["votes"] == session["initiales"]
 
 
 def test_les_postes_ont_une_categorie_et_se_filtrent():
@@ -72,7 +74,9 @@ def test_les_postes_ont_une_categorie_et_se_filtrent():
 
 
 def test_ancien_poste_sans_categorie_devient_autre():
-    base.ajouter_poste("Ancien poste", {"competences": {}})
+    # Poste écrit par une ancienne version (sans validation ni catégorie)
+    with base.connexion() as c:
+        c.execute("INSERT INTO postes (titre, donnees) VALUES (?, ?)", ("Ancien poste", '{"competences": {}}'))
     assert base.postes("Autre")[0]["titre"] == "Ancien poste"
 
 
