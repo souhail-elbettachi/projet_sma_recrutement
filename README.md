@@ -148,5 +148,5 @@ obligatoire s'il s'écarte de la recommandation. Toutes les décisions sont cons
 
 ## Auteurs
 
-Souhail El Bettachi et Youssef Ben Ayad, Master Big Data & Intelligence Artificielle,
+Souhail El Bettachi et Youssef Benayad, Master Big Data & Intelligence Artificielle,
 Université Ibn Tofail. Encadrement : Mme Najat Rafalia.
