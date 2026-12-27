@@ -1,7 +1,18 @@
 # Systèmes multi-agents pour une décision collective
 
+[![tests](https://github.com/souhail-elbettachi/projet_sma_recrutement/actions/workflows/tests.yml/badge.svg)](https://github.com/souhail-elbettachi/projet_sma_recrutement/actions/workflows/tests.yml)
+
 Cas d'étude : l'aide à la décision dans le recrutement. Cinq agents SPADE évaluent,
 argumentent, négocient et votent. Le recruteur garde la décision finale.
+
+![Recommandation des agents sur des candidats fictifs](docs/images/resultats.png)
+
+<details>
+<summary>Liste des postes</summary>
+
+![Postes](docs/images/postes.png)
+
+</details>
 
 ## Installation (testé avec Python 3.13 sous Linux)
 
