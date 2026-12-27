@@ -134,3 +134,8 @@ obligatoire s'il s'écarte de la recommandation. Toutes les décisions sont cons
   aléatoires ne le sont pas et servent seulement à tester.
 - Les notes d'entretien sont saisies par une personne et héritent de ses biais.
 - Données fictives uniquement ; un usage réel relèverait notamment de la loi 09-08.
+
+## Auteurs
+
+Souhail El Bettachi et Youssef Ben Ayad, Master Big Data & Intelligence Artificielle,
+Université Ibn Tofail. Encadrement : Mme Najat Rafalia.
