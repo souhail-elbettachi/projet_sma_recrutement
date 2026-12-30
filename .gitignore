@@ -2,3 +2,11 @@ recrutement.db
 __pycache__/
 .venv/
 .pytest_cache/
+
+# Secrets et bases locales
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite3
