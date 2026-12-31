@@ -76,7 +76,9 @@ exemple est fourni : `docs/exemples/cv_fictif.pdf`.
 - Le fichier PDF n'est pas conservé par l'application.
 
 Deux lecteurs : **par règles** (toujours disponible, rien n'est envoyé ; les CV scannés passent par
-l'OCR Tesseract, à installer en local) et **par IA**, qui voit le texte et l'image des pages. Si l'IA échoue, les règles prennent le relais.
+l'OCR Tesseract, à installer en local) et **par IA**, qui voit le texte et l'image des pages. La lecture par règles est la méthode
+principale : même fichier, même résultat, sans quota ni service externe. L'IA est facultative et
+désactivée par défaut ; si elle échoue, les règles prennent le relais.
 
 ### Activer Gemini
 
@@ -104,13 +106,20 @@ Mesure sur 20 CV fictifs (4 profils, 5 mises en page, 12 champs par CV) :
 | Mise en page | Règles |
 |---|---|
 | Simple, deux colonnes, dates à droite, anglais | 192/192 |
-| Scanné (OCR) | 46/48 |
-| **Total** | **238/240 (99,2 %)** |
+| Scanné (OCR) | 47/48 |
+| **Total** | **239/240 (99,6 %)** |
 
-Ces 20 CV ont servi à régler le lecteur. Contrôle plus honnête, sur 8 CV écrits ensuite
-(`python mesurer_cv.py --controle`) : **92/96 (95,8 %) au premier essai**, avant de corriger les
-4 erreurs trouvées. Tous ces CV sont fictifs, courts et de même auteur : de vrais CV feront sans doute
-moins bien. La mesure par IA reste à faire avec une clé.
+Ces 20 CV ont servi à régler le lecteur. Contrôle plus honnête, sur des CV jamais lus auparavant
+(`python mesurer_cv.py --controle`), au **premier essai**, avant toute correction :
+
+| Lot inédit | Premier essai |
+|---|---|
+| 1 : 8 CV aux styles variés | 92/96 (95,8 %) |
+| 2 : 12 CV difficiles (dates, diplômes et rubriques inhabituels) | 132/144 (91,7 %) |
+| 3 : 8 CV, après correction des erreurs des lots 1 et 2 | 95/96 (99,0 %) |
+
+Tous ces CV sont fictifs, courts et de même auteur, et les lots sont lus en texte seul : de vrais CV
+feront sans doute moins bien. La lecture par IA n'est pas mesurée.
 
 ## Les agents
 

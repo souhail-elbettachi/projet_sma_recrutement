@@ -95,7 +95,7 @@ def test_03_niveaux(ligne, niveau):
 
 def test_04_master_en_cours():
     lu = lire("Formation\nMaster Informatique 2025 - 2027\nLicence Informatique 2022 - 2025")
-    assert lu["donnees"]["niveau_etudes"] == 3 and "en cours" in lu["remarques"][0]
+    assert lu["donnees"]["niveau_etudes"] == 3 and any("en cours" in r for r in lu["remarques"])
 
 
 def test_05_encadrement_n_est_pas_un_diplome():
@@ -109,7 +109,7 @@ def test_06_dates(ligne, annees):
 
 def test_06_annee_seule_signalee():
     lu = lire("Expérience\nDéveloppeur, 2023")
-    assert lu["donnees"]["annees_experience"] is None and "Durée inconnue" in lu["remarques"][0]
+    assert lu["donnees"]["annees_experience"] is None and any("Durée inconnue" in r for r in lu["remarques"])
 
 
 def test_07_projets_et_experiences():

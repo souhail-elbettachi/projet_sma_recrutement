@@ -371,7 +371,8 @@ def dialogue_cv(poste):
     st.markdown(f"Poste : **{poste['titre']}**. Le CV préremplit le formulaire ; **vous vérifiez avant d'enregistrer**.")
     avec_ia = False
     if lecture_cv.ia_configuree():
-        avec_ia = st.toggle("Lire avec l'IA (plus fiable, lit aussi les CV scannés)", value=True, key="cv_ia")
+        avec_ia = st.toggle("Utiliser Gemini (facultatif : service externe, parfois indisponible)" if
+                            not lecture_cv.ia_locale() else "Utiliser l'IA locale", value=False, key="cv_ia")
         if avec_ia and not lecture_cv.ia_locale():
             st.warning(f"**CV fictifs seulement.** Le CV entier est envoyé à {lecture_cv.ia_hote()} et peut être "
                        "réutilisé par ce service.", icon=":material/privacy_tip:")

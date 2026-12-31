@@ -34,6 +34,7 @@ from .validation import valider_candidat
 PAGES_MAX = 10
 PAGES_IMAGE = 4       # pages envoyées en image à l'IA, ou lues par OCR
 OCR_DPI = 300
+CONFIANCE_OCR = 5      # en dessous, le mot reconnu est ignoré
 TEXTE_MAX = 20000     # caractères transmis au lecteur
 TEXTE_MIN = 40        # en dessous, le PDF est considéré comme scanné
 
@@ -58,7 +59,8 @@ def simple(texte: str) -> str:
 
 
 SECTIONS = [  # l'ordre compte : « Projets et expériences » est une rubrique d'expérience
-    ("experience", r"\bexperiences?\b|\bparcours professionnel\b|^stages?\b|\bemployment\b|\bwork history\b"),
+    ("experience", r"\bexperiences?\b|\bparcours professionnel\b|^parcours$|\bhistorique professionnel\b|^emplois?\b|"
+                   r"^stages?\b|\bemployment\b|\bwork history\b|^career\b"),
     ("formation", r"^(?:formations?|education|etudes|diplomes?|cursus|parcours academique|academic)\b"),
     ("certifications", r"^certificat(?:ions?|s|es)?\b"),
     ("projets", r"^(?:projets?|projects?|realisations?)\b"),
@@ -166,7 +168,7 @@ def texte_ocr(contenu: bytes) -> str:
                 d = pytesseract.image_to_data(image, lang=langues, timeout=40, output_type=pytesseract.Output.DICT)
                 echelle, hauts, mots = 72 / resolution, {}, []
                 for i, texte in enumerate(d["text"]):
-                    if not texte.strip() or float(d["conf"][i]) < 30:
+                    if not texte.strip() or float(d["conf"][i]) < CONFIANCE_OCR:
                         continue
                     ligne = (d["block_num"][i], d["par_num"][i], d["line_num"][i])
                     hauts[ligne] = min(hauts.get(ligne, d["top"][i]), d["top"][i])
@@ -259,12 +261,12 @@ def appliquer_estimations(lu: dict, poste: dict) -> dict:
 
 DIPLOMES = [(r"\bdoctorat\b|\bph\.? ?d\b", 8),
             (r"(?<!scrum )\bmaster(?:'?s)?\b|\bmastere\b|\bcycle d?'? ?ingenieur\b|\bdiplome d'?ingenieur\b|"
-             r"\bingenieur d'?etat\b|\bmsc\b|\bengineering degree\b", 5),
+             r"\bingenieure? d'?etat\b|\bingenieure? diplomee?\b|\bmsc\b|\bengineering degree\b", 5),
             (r"\blicence\b|\bbachelor(?:'?s)?\b|\bbsc\b", 3),
             (r"\bbts\b|\bdut\b|\bdeug\b|\bdeust\b|\bdts\b", 2),
             (r"\bbaccalaureat\b|\bhigh school\b", 0)]
 EN_COURS = r"\ben cours\b|\bpresent\b|aujourd'?hui|\bactuel|\betudiante?\b|\bcurrent|\bongoing\b|\bexpected\b|" \
-           r"\b(?:1ere|2e|2eme|3e|3eme) annee\b"
+           r"\b(?:1ere|2e|2eme|3e|3eme) annee\b|\bdepuis\b|\bsince\b"
 DOMAINES_ANGLAIS = {"computer science": "Informatique", "software engineering": "Génie logiciel",
                     "statistics": "Statistiques", "mathematics": "Mathématiques", "accounting": "Comptabilité",
                     "economics": "Économie", "human resources": "Ressources humaines",
@@ -275,17 +277,18 @@ THEMES_ANGLAIS = {"données": ["data"], "sécurité": ["security"], "automatisat
                   "recrutement": ["recruitment", "hiring"], "campagnes": ["campaigns"], "contenu": ["content"],
                   "réseaux sociaux": ["social media"], "intelligence artificielle": ["artificial intelligence"],
                   "qualité": ["quality"], "énergie": ["energy"], "fiscalité": ["tax"], "bâtiment": ["building"]}
-MOTS_NIVEAU = {"notions": 1, "debutant": 1, "debutante": 1, "beginner": 1, "bases": 2, "elementaire": 2, "basic": 2,
+MOTS_NIVEAU = {"connaissances de base": 2, "connaissance de base": 2, "basic knowledge": 2,
+               "bonnes connaissances": 3, "bonne connaissance": 3, "good knowledge": 3, "notions": 1, "debutant": 1, "debutante": 1, "beginner": 1, "bases": 2, "elementaire": 2, "basic": 2,
                "intermediaire": 3, "intermediate": 3, "bon niveau": 3, "bonne maitrise": 4, "avance": 4,
                "avancee": 4, "advanced": 4, "confirme": 4, "maitrise": 4, "proficient": 4, "expert": 5, "expertise": 5}
 _NIVEAUX = "|".join(sorted(MOTS_NIVEAU, key=len, reverse=True))
 MOIS = {"jan": 1, "fev": 2, "feb": 2, "mar": 3, "avr": 4, "apr": 4, "mai": 5, "may": 5, "juin": 6, "jun": 6,
         "juil": 7, "jul": 7, "aou": 8, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 _NOMS_MOIS = r"(?:janv?|fevr?|feb|mars?|avr|apr|mai|may|juin|juil|june?|july?|aout?|aug|sept?|octo?|nove?|dece?)[a-z]*"
-_DATE = (r"(?:(?:\d{{1,2}}(?:er)?\s+)?(?P<n{0}>" + _NOMS_MOIS + r")\.?\s+|(?:\d{{1,2}}/)?(?P<m{0}>\d{{1,2}})\s*/\s*)?"
+_DATE = (r"(?:(?:\d{{1,2}}(?:er)?\s+)?(?P<n{0}>" + _NOMS_MOIS + r")\.?\s+|(?:\d{{1,2}}[/.])?(?P<m{0}>\d{{1,2}})\s*[/.]\s*)?"
          r"(?P<a{0}>(?:19|20)\d{{2}})")
 _PRESENT = r"(?P<present>present|aujourd'?hui|actuel\w*|ce jour|en cours|now|today|current\w*)"
-PERIODE = re.compile(_DATE.format(1) + r"\s*(?:-|a|au|to|jusqu'a)\s*(?:" + _DATE.format(2) + "|" + _PRESENT + ")")
+PERIODE = re.compile(_DATE.format(1) + r"\s*(?:-|/|a|au|to|until|jusqu'a|jusqu'en)\s*(?:a |jusqu'a )?(?:" + _DATE.format(2) + "|" + _PRESENT + ")")
 DEPUIS = re.compile(r"\b(?:depuis|since)\s+(?:le\s+)?" + _DATE.format(1))
 METIERS = {"developpeur", "developpeuse", "developer", "ingenieur", "ingenieure", "engineer", "data", "analyst",
            "analyste", "scientist", "marketing", "digital", "comptable", "chef", "cheffe", "charge", "chargee",
@@ -382,7 +385,8 @@ def annees_experience(lignes: list, aujourd_hui: date | None = None) -> tuple:
 def _nom(lignes: list) -> str | None:
     """Dans l'en-tête : 2 à 5 mots commençant par une majuscule, sans chiffre ni nom de métier."""
     for ligne in lignes[:8]:
-        ligne = re.split(r"\s+[-–—|•]\s+|\s*[|•,]\s*", ligne.strip())[0]  # « Nom - Métier » sur une ligne
+        ligne = re.split(r"\s+[-–—|•]\s+|\s*[|•,]\s*", ligne.strip())[0]
+        ligne = re.sub(r"^(?:M|Mr|Mme|Mlle|Mrs|Ms|Dr)\.?\s+", "", ligne)
         mots = ligne.split()
         if (2 <= len(mots) <= 5 and all(re.fullmatch(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*\.?", m) for m in mots)
                 and all(m[0].isupper() or m.lower() in ("el", "al", "ben", "de", "d'arc") or "'" in m for m in mots)
@@ -439,7 +443,8 @@ def _diplomes(lignes: list, aujourd_hui: date) -> list:
         annees = [int(a) for a in re.findall(r"\b(?:19|20)\d{2}\b", ligne)] \
             or [int(a) for a in re.findall(r"\b(?:19|20)\d{2}\b", suivante)]
         futur = bool(annees) and max(annees) > aujourd_hui.year
-        domaine = next((d for d in options if contient(ligne, d)), None) \
+        domaine = min((d for d in options if contient(ligne, d)), default=None,
+                      key=lambda d: (texte.find(simple(d)), -len(d))) \
             or next((d for a, d in DOMAINES_ANGLAIS.items() if contient(ensemble, a)), None) \
             or next((d for d in options if contient(suivante, d)), "")
         trouves.append({"niveau": niveau, "domaine": domaine, "extrait": ligne,
@@ -489,19 +494,25 @@ def lire_par_regles(texte: str, poste: dict, aujourd_hui: date | None = None) ->
     ordre_themes = sorted(lignes, key=lambda x: ["projets", "experience"].index(x[0])
                           if x[0] in ("projets", "experience") else 2)
     for t in poste["themes_projets"]:
-        ligne = next((l for s, l in ordre_themes if s not in ("autre", "formation")
+        ligne = next((l for s, l in ordre_themes if s in ("experience", "projets", "entete")
                       and any(contient(l, x) for x in [t, *THEMES_ANGLAIS.get(t, [])])), None)
         if ligne:
             donnees["projets"][0]["themes"].append(t)
             preuves[f"Thème « {t} »"] = ligne
 
     # une certification doit être citée comme telle : « Azure » dans un projet n'en est pas une
-    lignes_certif = [l for s, l in lignes if s == "certifications" or "certifi" in simple(l)]
+    lignes_certif = [l for s, l in lignes if s == "certifications"
+                     or s not in ("resume", "entete") and "certifi" in simple(l)]
     for c in suggestions("certifications", categorie, poste.get("certifications_utiles", []), enregistrees=False):
         ligne = next((l for l in lignes_certif if contient(l, c) or c == "Scrum" and "scrummaster" in simple(l)), None)
         if ligne:
             donnees["certifications"].append(c)
             preuves[f"Certification « {c} »"] = ligne
+    absents = [libelle for libelle, vide in (
+        ("nom", not nom), ("années d'expérience", donnees["annees_experience"] is None),
+        ("niveau d'études", donnees["niveau_etudes"] is None), ("domaine", not donnees["domaine_etudes"])) if vide]
+    if absents:
+        remarques.insert(0, "Non trouvé dans le CV, à compléter : " + ", ".join(absents) + ".")
     return _resultat(nom, donnees, preuves, remarques, estimations, "règles")
 
 

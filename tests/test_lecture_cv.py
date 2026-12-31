@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from reportlab.pdfgen import canvas
 
+from cv_controle import CONTROLE, CONTROLE_DIFFICILE, CONTROLE_FINAL
 from cv_fictifs import DATE, PROFILS, pdf
 from mesurer_cv import comparer, controler, mesurer
 from recrutement import base, demonstration
@@ -41,8 +42,9 @@ def test_fiabilite_par_regles():
     taux = {m: justes / total for m, (justes, total) in bilan.items()}
     assert min(taux[m] for m in ("simple", "deux colonnes", "dates à droite")) >= 0.95
     assert taux["anglais"] >= 0.9 and taux["scanné"] >= 0.85
-    justes, total = controler()
-    assert justes >= 0.9 * total
+    for lot in (CONTROLE, CONTROLE_DIFFICILE, CONTROLE_FINAL):
+        justes, total = controler(cvs=lot)
+        assert justes >= 0.95 * total
 
 
 def test_diplome_en_cours_non_compte_comme_obtenu():

@@ -4,7 +4,7 @@
     python mesurer_cv.py --ia           lecture par IA (réglages : variables d'environnement
                                         ou .streamlit/secrets.toml, jamais dans le dépôt)
     python mesurer_cv.py --ia --details affiche aussi chaque erreur
-    python mesurer_cv.py --controle     8 autres CV, écrits après le lecteur (texte seul, par règles)
+    python mesurer_cv.py --controle     28 autres CV en 3 lots (texte seul, par règles)
 
 Chaque CV compte 12 champs : nom, 4 compétences, années (à 0,5 près), niveau d'études, domaine,
 3 thèmes et certifications. Un champ laissé vide alors que le CV donne l'information est une erreur.
@@ -17,7 +17,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from cv_controle import CONTROLE
+from cv_controle import CONTROLE, CONTROLE_DIFFICILE, CONTROLE_FINAL
 from cv_fictifs import CITE, DATE, MISES_EN_PAGE, tous
 from recrutement import demonstration
 from recrutement.evaluation import correspond
@@ -72,10 +72,10 @@ def mesurer(avec_ia: bool = False, pause: float = 0, details: bool = False) -> d
     return bilan
 
 
-def controler(details: bool = False) -> tuple:
+def controler(details: bool = False, cvs=CONTROLE) -> tuple:
     """(champs justes, total) sur les CV de contrôle."""
     justes = total = 0
-    for texte, attendu in CONTROLE:
+    for texte, attendu in cvs:
         champs = comparer(lire_par_regles(texte, POSTE, DATE), attendu)
         justes += sum(juste for juste, _, _ in champs.values())
         total += len(champs)
@@ -93,8 +93,9 @@ def main() -> int:
     analyse.add_argument("--controle", action="store_true")
     options = analyse.parse_args()
     if options.controle:
-        justes, total = controler(options.details)
-        print(f"CV de contrôle, lecture par règles : {justes}/{total} ({100 * justes / total:.1f} %)")
+        for nom, cvs in (("Lot 1", CONTROLE), ("Lot 2, difficile", CONTROLE_DIFFICILE), ("Lot 3", CONTROLE_FINAL)):
+            justes, total = controler(options.details, cvs)
+            print(f"{nom}, lecture par règles : {justes}/{total} ({100 * justes / total:.1f} %)")
         return 0
     secrets = Path(__file__).parent / ".streamlit" / "secrets.toml"
     if options.ia and secrets.exists():
