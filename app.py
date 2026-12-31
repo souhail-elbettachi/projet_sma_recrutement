@@ -1,5 +1,6 @@
 """Interface graphique :  streamlit run app.py"""
 
+import hashlib
 import json
 import os
 import random
@@ -11,7 +12,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 import streamlit as st
 
-from recrutement import base, demonstration, importation
+from recrutement import base, demonstration, importation, lecture_cv
 from recrutement.catalogue import suggestions
 from recrutement.evaluation import AGENTS, QUALITES
 from recrutement.presentation import (GRAVITES, arguments_entendus, axes_radar, export_csv, journal_ordonne,
@@ -246,15 +247,17 @@ def page_postes():
 # Candidats
 # ---------------------------------------------------------------------------
 
-def formulaire_candidat(poste: dict, existant: dict | None = None):
-    """Formulaire de création (existant=None) ou de modification d'un candidat."""
-    k = f"fc{existant['id']}_" if existant else f"fcnouveau{poste['id']}_"
-    e = existant or {}
+def formulaire_candidat(poste: dict, existant: dict | None = None, prerempli: dict | None = None, source: str = ""):
+    """Formulaire de création (existant=None) ou de modification d'un candidat.
+    `prerempli` : valeurs lues dans un CV, identifié par `source` ; rien n'est enregistré sans validation."""
+    k = f"fc{existant['id']}_" if existant else f"fcnouveau{poste['id']}_{source}"
+    e = existant or prerempli or {}
     categorie = poste["categorie"]
     nom = st.text_input("Nom ou pseudonyme (jamais transmis aux agents)", e.get("nom", ""), key=f"{k}nom")
 
     st.markdown("##### Compétences du poste")
-    st.caption("Laissez « non renseigné » si vous ne savez pas : la compétence sera ignorée au lieu de compter 0.")
+    st.caption("Laissez « non renseigné » si vous ne savez pas : elle ne comptera pas 0. "
+               "Une compétence obligatoire non renseignée donne une réserve « à vérifier ».")
     niveaux = [INCONNU, 0, 1, 2, 3, 4, 5]
     competences, colonnes = {}, st.columns(2)
     for i, n in enumerate(poste["competences"]):
@@ -269,15 +272,18 @@ def formulaire_candidat(poste: dict, existant: dict | None = None):
     gauche, droite = st.columns(2)
     themes_actuels = [t for p in e.get("projets", []) for t in p.get("themes", [])]
     with gauche:
-        annees = st.number_input("Années d'expérience", 0.0, 60.0, float(e.get("annees_experience") or 0.0), 0.5,
-                                 key=f"{k}ann")
+        annees_actuelles = e.get("annees_experience")
+        annees = st.number_input("Années d'expérience", 0.0, 60.0,
+                                 None if annees_actuelles is None else float(annees_actuelles), 0.5,
+                                 key=f"{k}ann", placeholder="Non renseigné")
         themes = multi_avec_suggestions("Thèmes des projets réalisés",
                                         suggestions("themes", categorie, poste["themes_projets"] + themes_actuels),
                                         themes_actuels, f"{k}th")
     with droite:
         niveau_actuel = e.get("niveau_etudes")
-        niveau = st.slider("Niveau d'études (Bac+)", 0, 8, 3 if niveau_actuel is None else niveau_actuel,
-                           key=f"{k}niv")
+        niveau = st.select_slider("Niveau d'études (Bac+)", [INCONNU, *range(9)],
+                                  INCONNU if niveau_actuel is None else int(niveau_actuel), key=f"{k}niv")
+        niveau = None if niveau == INCONNU else niveau
         domaine = choix_avec_suggestions(
             "Domaine de formation",
             suggestions("domaines", categorie, poste["domaines_formation"] + [e.get("domaine_etudes")]),
@@ -291,7 +297,7 @@ def formulaire_candidat(poste: dict, existant: dict | None = None):
     notes = ["non évalué", 1, 2, 3, 4, 5]
     entretien, colonnes = {}, st.columns(2)
     for i, (c, n) in enumerate(QUALITES.items()):
-        actuel = e.get("entretien", {}).get(c) if existant else 3
+        actuel = e.get("entretien", {}).get(c)
         with colonnes[i % 2]:
             choix = st.select_slider(n, notes, "non évalué" if actuel is None else actuel, key=f"{k}e{c}")
         entretien[c] = None if choix == "non évalué" else choix
@@ -311,6 +317,40 @@ def formulaire_candidat(poste: dict, existant: dict | None = None):
 @st.dialog("Nouveau candidat", width="large")
 def dialogue_nouveau_candidat(poste):
     formulaire_candidat(poste)
+
+
+@st.dialog("Nouveau candidat depuis un CV", width="large")
+def dialogue_cv(poste):
+    st.markdown(f"Poste : **{poste['titre']}**. Le CV préremplit le formulaire ; **vous vérifiez avant d'enregistrer**.")
+    avec_ia = False
+    if lecture_cv.ia_configuree():
+        avec_ia = st.toggle("Lire avec l'IA", value=lecture_cv.ia_locale(), key="cv_ia")
+        if avec_ia and not lecture_cv.ia_locale():
+            st.warning(f"Le texte du CV sera envoyé à {lecture_cv.ia_hote()} (sans courriel, téléphone ni liens, "
+                       "mais avec le nom). Utilisez un CV fictif ou obtenez l'accord du candidat.")
+    fichier = st.file_uploader("CV au format PDF", type=["pdf"], key=f"cv{poste['id']}", max_upload_size=5)
+    if not fichier:
+        st.caption("Le fichier n'est pas conservé : seules les valeurs que vous enregistrez le sont.")
+        return
+    contenu = fichier.getvalue()
+    source = f"cv{hashlib.sha256(contenu).hexdigest()[:10]}{'ia' if avec_ia else ''}_"
+    cache = st.session_state.get("lecture_cv")
+    if not cache or cache[0] != (poste["id"], source):  # une seule lecture par fichier
+        try:
+            with st.spinner("Lecture du CV…"):
+                cache = ((poste["id"], source), lecture_cv.lire_cv(contenu, poste, avec_ia))
+        except lecture_cv.CvIllisible as erreur:
+            st.error(f"Lecture impossible : {erreur}.")
+            return
+        st.session_state["lecture_cv"] = cache
+    lu = cache[1]
+    st.success(f"{len(lu['preuves'])} information(s) trouvée(s) · lecture par {lu['lecteur']}")
+    for remarque in lu["remarques"]:
+        st.caption(f"À vérifier : {remarque}")
+    with st.expander("D'où vient chaque valeur ?", expanded=True):
+        st.dataframe([{"Champ": c, "Extrait du CV": t} for c, t in lu["preuves"].items()],
+                     hide_index=True, width="stretch")
+    formulaire_candidat(poste, prerempli={"nom": lu["nom"], **lu["donnees"]}, source=source)
 
 
 @st.dialog("Modifier le candidat", width="large")
@@ -404,7 +444,7 @@ def page_candidats():
     choisi = st.session_state.pop("poste_choisi", None)  # venant du bouton « Voir les candidats »
     if choisi is not None:
         st.session_state["cat_candidats"] = "Toutes"
-    haut = st.columns([2, 3, 2, 2], vertical_alignment="bottom")
+    haut = st.columns([2, 3, 2], vertical_alignment="bottom")
     categorie = filtre_categorie("cat_candidats", haut[0])
     options = [None] + base.postes(categorie)
     if choisi is not None:
@@ -412,13 +452,15 @@ def page_candidats():
     poste = haut[1].selectbox("Poste", options, key="poste_candidats", format_func=lambda p: (
         "Tous les postes" if p is None else f"{p['titre']} (n° {p['id']})"))
     recherche = haut[2].text_input("Rechercher", placeholder="Nom", key="rech_candidats").lower()
-    with haut[3]:
-        nouveau, importer = st.columns(2)
+    depuis_cv, nouveau, importer, _ = st.columns([2, 2, 2, 3])
     aide = None if poste else "Choisissez d'abord un poste."
-    if nouveau.button("Nouveau", type="primary", icon=":material/person_add:", width="stretch",
+    if depuis_cv.button("Depuis un CV (PDF)", type="primary", icon=":material/description:", width="stretch",
+                        disabled=poste is None, help=aide or "Préremplir le formulaire à partir d'un CV"):
+        dialogue_cv(poste)
+    if nouveau.button("Saisie manuelle", icon=":material/person_add:", width="stretch",
                       disabled=poste is None, help=aide):
         dialogue_nouveau_candidat(poste)
-    if importer.button("Importer", icon=":material/upload_file:", width="stretch", disabled=poste is None,
+    if importer.button("Fichier CSV / Excel", icon=":material/upload_file:", width="stretch", disabled=poste is None,
                        help=aide or "Importer des candidats depuis un fichier CSV ou Excel"):
         dialogue_import(poste)
 
@@ -595,9 +637,15 @@ def en_bref(s, methode, final, votes, noms, poids, exclus) -> list:
 
 def onglet_classement(s, final, votes, noms, poids, exclus):
     st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}",
-               "Statut": statut(c, exclus)} for i, (c, sc) in enumerate(final, 1)])
+               "Statut": "Accord unanime" if c == s["consensus"] else statut(c, exclus)}
+              for i, (c, sc) in enumerate(final, 1)])
     if s["consensus"]:
-        st.caption("Le candidat du consensus est placé en tête ; la méthode choisie départage les autres.")
+        meilleur = max((sc for c, sc in final if c not in exclus), default=None)
+        texte = "Le candidat accepté par les quatre agents passe en tête ; la méthode choisie classe les autres."
+        if dict(final)[s["consensus"]] < meilleur:
+            texte += (" Son score est plus bas que celui d'un autre candidat admissible : la négociation a préféré "
+                      "un profil acceptable pour tous à celui qui a le meilleur score.")
+        st.info(texte)
     gauche, droite, _ = st.columns([1, 1, 2])
     gauche.download_button("Classement (CSV)", key=f"csv{s['id']}", icon=":material/download:",
                            data=export_csv(final, noms, exclus, votes, vote_pondere(votes, poids)).encode("utf-8-sig"),
@@ -888,7 +936,7 @@ def page_resultats():
 st.set_page_config(page_title="Décision collective", page_icon=":material/how_to_vote:", layout="wide")
 if base.meta("demo_initiale") is None:  # premier lancement : de quoi tester tout de suite
     if not base.postes():
-        demonstration.charger_tout(graine=2026)
+        demonstration.charger_tout(graine=2034)
     base.definir_meta("demo_initiale", "1")
 
 PAGES.update({

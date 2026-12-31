@@ -6,7 +6,9 @@ pendant la négociation.
 
 Donnée manquante : une valeur absente ou None est « inconnue ». Elle est retirée du
 calcul (la note se fait sur les seules données connues) au lieu de compter comme la
-pire valeur ; une compétence obligatoire inconnue donne une réserve mineure « à vérifier ».
+pire valeur. Exception : une compétence obligatoire inconnue compte pour moitié et donne une
+réserve majeure « à vérifier », sinon il serait plus avantageux de la cacher que d'avouer un
+niveau faible. Si rien n'est renseigné dans un domaine, la note est neutre.
 """
 
 import re
@@ -32,8 +34,20 @@ QUALITES = {
 PENALITES = {"mineure": 5, "majeure": 10, "bloquante": 20}
 
 NOTE_NEUTRE = 50.0  # note donnée quand aucune donnée du domaine n'est connue
+VALEUR_PRUDENTE = 0.5  # part retenue pour une compétence obligatoire non renseignée
 
 _MOTS_VIDES = {"de", "du", "des", "la", "le", "les", "et", "en", "d", "l", "a"}
+
+# Expressions qui forment un seul terme : (mots, terme). Elles évitent que « Réseaux »
+# corresponde à « Réseaux sociaux » et relient les sigles à leur forme longue.
+_EXPRESSIONS = [
+    ("reseaux sociaux", "reseauxsociaux"),
+    ("intelligence artificielle", "ia"),
+    ("machine learning", "ml"),
+    ("apprentissage automatique", "ml"),
+    ("ressource humaine", "rh"),
+    ("genie logiciel", "genielogiciel"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +58,10 @@ def _mots(texte: str) -> list:
     """Minuscules, sans accents, sans mots vides, pluriel simple retiré."""
     simple = unicodedata.normalize("NFKD", texte).encode("ascii", "ignore").decode().lower()
     mots = [m for m in re.findall(r"[a-z0-9+#]+", simple) if m not in _MOTS_VIDES]
-    return [m[:-1] if len(m) > 3 and m.endswith("s") else m for m in mots]
+    phrase = f" {' '.join(m[:-1] if len(m) > 3 and m.endswith('s') else m for m in mots)} "
+    for expression, terme in _EXPRESSIONS:
+        phrase = phrase.replace(f" {expression} ", f" {terme} ")
+    return phrase.split()
 
 
 def correspond(a: str, b: str) -> bool:
@@ -54,6 +71,10 @@ def correspond(a: str, b: str) -> bool:
     """
     ma, mb = _mots(a), _mots(b)
     if not ma or not mb:
+        return False
+    # « CFA niveau 1 » et « CFA niveau 2 » sont différents ; « Python » et « Python 3 » non
+    chiffres_a, chiffres_b = ({m for m in x if m.isdigit()} for x in (ma, mb))
+    if chiffres_a and chiffres_b and chiffres_a != chiffres_b:
         return False
     court, long_ = sorted((ma, mb), key=len)
     if set(court) <= set(long_):
@@ -95,6 +116,7 @@ def _resultat(note: float | None, justification: str, reserves: list, inconnues:
 def evaluer_technique(poste: dict, candidat: dict) -> dict:
     """85 % : couverture du niveau requis ; 15 % : niveau absolu."""
     parts, reserves, forts, inconnues = [], [], [], []
+    connue = any(candidat["competences"].get(n) is not None for n in poste["competences"])
     for nom, exigence in poste["competences"].items():
         niveau = candidat["competences"].get(nom)
         requis, obligatoire = exigence["niveau"], exigence["obligatoire"]
@@ -102,7 +124,8 @@ def evaluer_technique(poste: dict, candidat: dict) -> dict:
         if niveau is None:
             inconnues.append(nom)
             if obligatoire:
-                reserves.append(_reserve("mineure", f"compétence obligatoire « {nom} » non renseignée (à vérifier)"))
+                parts.append((poids, VALEUR_PRUDENTE))
+                reserves.append(_reserve("majeure", f"compétence obligatoire « {nom} » non renseignée (à vérifier)"))
             continue
         parts.append((poids, 0.85 * min(niveau / requis, 1) + 0.15 * niveau / 5))
         if niveau >= requis:
@@ -110,7 +133,10 @@ def evaluer_technique(poste: dict, candidat: dict) -> dict:
         elif obligatoire:
             gravite = "bloquante" if requis - niveau >= 2 else "majeure"
             reserves.append(_reserve(gravite, f"compétence obligatoire « {nom} » : {niveau}/5 pour {requis}/5 requis"))
-    note = _moyenne(parts) if poste["competences"] else 100.0
+    if not poste["competences"]:
+        note = 100.0
+    else:
+        note = _moyenne(parts) if connue else None
     justification = "au niveau attendu en " + ", ".join(forts) if forts else "aucune compétence au niveau attendu"
     return _resultat(note, justification, reserves, inconnues)
 
@@ -131,7 +157,10 @@ def evaluer_experience(poste: dict, candidat: dict) -> dict:
     vus = [t for p in candidat.get("projets", []) for t in p.get("themes", [])]
     communs = [t for t in themes if _trouve(t, vus)]
     part_projets = len(communs) / len(themes) if themes else 1.0
-    if themes and not communs:
+    if annees is None and not vus:  # rien de renseigné : la note sera neutre
+        part_projets = None
+        inconnues.append("projets")
+    elif themes and not communs:
         reserves.append(_reserve("majeure", "aucun projet en lien avec le poste"))
     duree = "durée inconnue" if annees is None else f"{annees:g} an(s) d'expérience"
     justification = f"{duree}, thèmes de projets couverts : {', '.join(communs) or 'aucun'}"
@@ -165,7 +194,8 @@ def evaluer_formation(poste: dict, candidat: dict) -> dict:
         part_domaine = float(_trouve(domaine, domaines))
         if not part_domaine:
             reserves.append(_reserve("mineure", f"formation hors domaine ({domaine})"))
-    note = _moyenne([(60, part_niveau), (25, part_domaine), (15, min(len(pertinentes), 3) / 3)])
+    rien = niveau is None and not domaine and not certifications
+    note = None if rien else _moyenne([(60, part_niveau), (25, part_domaine), (15, min(len(pertinentes), 3) / 3)])
 
     etudes = "niveau inconnu" if niveau is None else f"Bac+{niveau}"
     certifs = (f"{len(pertinentes)} certification(s) utile(s) sur {len(certifications)}" if utiles

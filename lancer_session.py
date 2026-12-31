@@ -9,7 +9,10 @@ La session tourne dans son propre processus, avec le serveur XMPP intégré à S
 """
 
 import json
+import socket
 import sys
+import time
+from contextlib import contextmanager
 
 import spade
 
@@ -17,6 +20,34 @@ from recrutement import base
 from recrutement.evaluation import AGENTS
 from recrutement.agents import executer
 from recrutement.validation import valider_candidat, valider_poste
+
+
+PORT_VERROU = 52229  # port local réservé tant qu'une session tourne
+ATTENTE_MAX = 45  # secondes
+
+
+@contextmanager
+def une_seule_session(prevenir):
+    """Verrou entre processus : le serveur XMPP n'accepte qu'une session à la fois, les autres
+    attendent leur tour. Le système libère le port même si le processus est tué."""
+    fin, prevenu = time.monotonic() + ATTENTE_MAX, False
+    while True:
+        verrou = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            verrou.bind(("127.0.0.1", PORT_VERROU))
+            break
+        except OSError:
+            verrou.close()
+            if time.monotonic() > fin:
+                raise TimeoutError("une autre session est toujours en cours, réessayez dans un instant") from None
+            if not prevenu:
+                prevenir()
+                prevenu = True
+            time.sleep(0.3)
+    try:
+        yield
+    finally:
+        verrou.close()
 
 
 def main(poste_id: int, ids: list | None = None) -> int:
@@ -45,7 +76,11 @@ def main(poste_id: int, ids: list | None = None) -> int:
         except Exception as erreur:
             sortie["erreur"] = str(erreur) or type(erreur).__name__
 
-    spade.run(principal(), embedded_xmpp_server=True)
+    try:
+        with une_seule_session(lambda: signaler({"etape": "attente", "tour": 0})):
+            spade.run(principal(), embedded_xmpp_server=True)
+    except TimeoutError as erreur:
+        sortie["erreur"] = str(erreur)
 
     if "resultat" not in sortie:
         print(f"Échec de la session : {sortie.get('erreur', 'serveur XMPP indisponible (port 5222 occupé ?)')}",

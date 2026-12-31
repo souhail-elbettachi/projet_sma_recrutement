@@ -72,9 +72,9 @@ def test_competence_inconnue_n_est_pas_un_zero():
     assert inconnu["inconnues"] == ["Docker"] and "non renseigné" in inconnu["justification"]
 
 
-def test_competence_obligatoire_inconnue_donne_une_reserve_mineure():
+def test_competence_obligatoire_inconnue_donne_une_reserve_majeure():
     resultat = evaluer_technique(POSTE, {"competences": {"Python": None, "SQL": 3}})
-    assert [r["gravite"] for r in resultat["reserves"]] == ["mineure"]
+    assert [r["gravite"] for r in resultat["reserves"]] == ["majeure"]
 
 
 def test_entretien_incomplet_sans_reserve_bloquante():

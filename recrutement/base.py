@@ -80,6 +80,13 @@ def _verifier(titre: str, erreurs: list) -> None:
         raise DonneesInvalides(erreurs)
 
 
+def _nom_libre(c, poste_id: int, nom: str, sauf: int | None = None) -> None:
+    """Deux candidats d'un même poste ne peuvent pas porter le même nom (affichage ambigu)."""
+    for r in c.execute("SELECT id, nom FROM candidats WHERE poste_id = ?", (poste_id,)):
+        if r["id"] != sauf and r["nom"].strip().lower() == nom.strip().lower():
+            raise DonneesInvalides([f"« {nom} » existe déjà pour ce poste"])
+
+
 def ajouter_poste(titre: str, donnees: dict) -> int:
     _verifier(titre, valider_poste(donnees, CATEGORIES))
     with connexion() as c:
@@ -95,6 +102,7 @@ def modifier_poste(poste_id: int, titre: str, donnees: dict) -> None:
 def ajouter_candidat(poste_id: int, nom: str, donnees: dict) -> int:
     _verifier(nom, valider_candidat(donnees))
     with connexion() as c:
+        _nom_libre(c, poste_id, nom)
         requete = "INSERT INTO candidats (poste_id, nom, donnees) VALUES (?, ?, ?)"
         return c.execute(requete, (poste_id, nom, _profil(donnees))).lastrowid
 
@@ -102,6 +110,9 @@ def ajouter_candidat(poste_id: int, nom: str, donnees: dict) -> int:
 def modifier_candidat(candidat_id: int, nom: str, donnees: dict) -> None:
     _verifier(nom, valider_candidat(donnees))
     with connexion() as c:
+        ligne = c.execute("SELECT poste_id FROM candidats WHERE id = ?", (candidat_id,)).fetchone()
+        if ligne:
+            _nom_libre(c, ligne["poste_id"], nom, sauf=candidat_id)
         c.execute("UPDATE candidats SET nom = ?, donnees = ? WHERE id = ?", (nom, _profil(donnees), candidat_id))
 
 
@@ -132,10 +143,28 @@ def candidats(poste_id: int, ids: list | None = None) -> list:
                 for r in lignes if ids is None or r["id"] in ids]
 
 
+def _anonymiser_sessions(c, candidats_supprimes: set) -> None:
+    """Retire le nom et le profil des candidats supprimés des sessions passées.
+    Les notes restent, pour que le résultat de la session soit toujours explicable."""
+    for r in c.execute("SELECT id, resultat FROM sessions").fetchall():
+        resultat = json.loads(r["resultat"])
+        concernes = candidats_supprimes & set(resultat.get("noms", {}))
+        for cle in concernes:
+            resultat["noms"][cle] = f"Candidat supprimé ({cle})"
+            if cle in resultat.get("profils", {}):
+                resultat["profils"][cle] = {"competences": {}, "projets": [], "entretien": {}, "certifications": []}
+        if concernes:
+            c.execute("UPDATE sessions SET resultat = ? WHERE id = ?", (json.dumps(resultat), r["id"]))
+
+
 def supprimer(table: str, identifiant: int) -> None:
+    """Supprime un poste (et ses candidats) ou un candidat, y compris dans les sessions passées."""
     if table not in ("postes", "candidats"):
         raise ValueError("Table inconnue")
     with connexion() as c:
+        colonne = "poste_id" if table == "postes" else "id"
+        cles = {f"C{r['id']}" for r in c.execute(f"SELECT id FROM candidats WHERE {colonne} = ?", (identifiant,))}
+        _anonymiser_sessions(c, cles)
         c.execute(f"DELETE FROM {table} WHERE id = ?", (identifiant,))
 
 

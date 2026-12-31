@@ -25,7 +25,7 @@ argumentent, négocient et votent. Le recruteur garde la décision finale.
     streamlit run app.py
 
 Au premier lancement, des données fictives sont chargées automatiquement (le scénario
-pédagogique et sept postes avec huit candidats aléatoires chacun, graine 2026).
+pédagogique et sept postes avec huit candidats aléatoires chacun, graine 2034, choisie pour que chaque poste garde au moins trois candidats admissibles).
 
 Le menu latéral suit le parcours : **1 · Préparer** (Postes, Candidats) puis **2 · Décider**
 (Évaluation, Résultats).
@@ -34,7 +34,8 @@ Le menu latéral suit le parcours : **1 · Préparer** (Postes, Candidats) puis 
    la fiche du poste (modifier, voir ses candidats, supprimer). « Nouveau poste » ouvre un
    formulaire. Les données de démonstration se chargent en bas de page.
 2. Page « Candidats » : même principe, par poste ; la colonne « Infos manquantes » signale
-   les profils incomplets. « Importer » charge des candidats depuis un fichier CSV ou Excel
+   les profils incomplets. « Depuis un CV (PDF) » préremplit le formulaire (voir plus bas).
+   « Fichier CSV / Excel » charge des candidats depuis un fichier CSV ou Excel
    (modèles téléchargeables ; chaque ligne est validée et les lignes en erreur sont signalées).
 3. Page « Évaluation » : choisir le poste, comparer tous les candidats ou une sélection
    (au moins deux), puis « Démarrer les agents ». Les étapes de la négociation s'affichent
@@ -56,7 +57,30 @@ n'influencent aucune note. En ligne de commande :
 `python lancer_session.py <poste> [<candidat> ...]` (sans candidat : tous).
 
 Aucun serveur à installer : le serveur XMPP intégré à SPADE démarre avec chaque session
-(port 5222 ; une seule session à la fois).
+(port 5222 ; une seule session à la fois, les autres attendent).
+
+## Lecture des CV
+
+![Lecture d'un CV fictif](docs/images/lecture_cv.png)
+
+Le PDF est lu, le formulaire est prérempli, et le recruteur vérifie avant d'enregistrer. Un
+exemple est fourni : `docs/exemples/cv_fictif.pdf`.
+
+- Chaque valeur est affichée avec l'extrait du CV qui la justifie ; l'absent reste « non renseigné ».
+- Le niveau d'une compétence n'est repris que s'il est écrit (« Python 4/5 », « SQL (avancé) »).
+- L'entretien n'est jamais déduit d'un CV. La lecture ne note pas et ne choisit pas.
+- Le fichier PDF n'est pas conservé.
+
+Par défaut, la lecture se fait **par règles**, sans rien envoyer à l'extérieur. Une **IA** peut la
+remplacer : toute API compatible OpenAI, par exemple Ollama en local. Variables d'environnement
+(ou « Secrets » de l'hébergeur, jamais dans le dépôt) :
+
+    IA_URL = "http://localhost:11434/v1"
+    IA_MODELE = "nom-du-modele"
+    IA_CLE = ""
+
+Une valeur proposée par l'IA dont l'extrait ne figure pas dans le CV est rejetée. Avec une API
+distante, le texte du CV quitte la machine : l'interface le signale et l'IA est désactivée par défaut.
 
 ## Les agents
 
@@ -92,8 +116,8 @@ jury de Condorcet. La négociation agit donc sur la décision par le consensus e
 ## Évaluation
 
 - **Donnée manquante** : une valeur « non renseignée » est retirée du calcul au lieu de
-  compter comme la pire note ; une compétence obligatoire inconnue donne une réserve mineure
-  « à vérifier ». Sans aucune donnée dans un domaine, la note est neutre (50).
+  compter comme la pire note. Une compétence obligatoire inconnue compte pour moitié et donne
+  une réserve majeure « à vérifier » : cacher une faiblesse ne doit pas rapporter. Sans aucune donnée dans un domaine, la note est neutre (50).
 - **Correspondance souple** des thèmes, domaines et certifications (accents, casse, pluriels,
   « Informatique » reconnu dans « Génie informatique »).
 - **Certifications utiles** : si le poste en donne la liste, seules celles-ci comptent.
@@ -110,6 +134,24 @@ Le recruteur enregistre sa décision finale dans l'onglet « Décision » ; un m
 obligatoire s'il s'écarte de la recommandation. Toutes les décisions sont conservées
 (table `decisions`), ce qui trace la supervision humaine.
 
+## La négociation change-t-elle la décision ?
+
+    python experience.py --csv docs/resultats_experience.csv
+
+2 000 sessions simulées par ligne (graine 2026), mêmes candidats écartés dans les deux cas :
+
+| Candidats | Accord unanime | Gagnant différent du vote pondéré | Score pondéré perdu | Note la plus basse gagnée |
+|---|---|---|---|---|
+| 4 | 66,4 % | 8,5 % | 3,1 | 6,5 |
+| 8 | 54,1 % | 9,3 % | 2,8 | 6,5 |
+| 15 | 39,8 % | 8,5 % | 2,4 | 9,1 |
+
+La négociation change rarement le gagnant. Quand elle le fait, elle cède environ 3 points de score
+pondéré pour un candidat plus équilibré : la note de l'agent le moins satisfait monte de 6 à 9 points.
+Le résultat dépend des réglages : avec 8 candidats, le gagnant change dans 2,5 % des sessions si les
+concessions sont divisées par deux, et dans 20,5 % si elles sont multipliées par 1,5.
+Ces candidats sont fictifs : les chiffres décrivent le système, pas de vrais recrutements.
+
 ## Organisation du code
 
 | Fichier | Rôle |
@@ -122,10 +164,12 @@ obligatoire s'il s'écarte de la recommandation. Toutes les décisions sont cons
 | `recrutement/validation.py` | contrôle des profils de postes et de candidats |
 | `recrutement/catalogue.py` | suggestions proposées dans les formulaires |
 | `recrutement/importation.py` | import de candidats (CSV, Excel) |
+| `recrutement/lecture_cv.py` | lecture des CV en PDF (règles ou IA) |
 | `recrutement/presentation.py` | messages en français |
 | `app.py` | interface Streamlit |
 | `recrutement/demonstration.py` | scénario pédagogique et données aléatoires |
 | `lancer_session.py` | lancement d'une session |
+| `experience.py` | négociation comparée au vote simple |
 
 ## Tests
 
@@ -138,8 +182,11 @@ obligatoire s'il s'écarte de la recommandation. Toutes les décisions sont cons
 - Le cloisonnement des données est assuré par le code, pas par des droits d'accès.
 - Les pénalités, concessions et pondérations sont des choix de conception à justifier.
 - Les agents suivent des règles fixes : une même session donne toujours le même résultat.
-- Une seule session à la fois (port 5222 fixe) ; l'expéditeur d'un message n'est pas
+- Une seule session à la fois (port 5222 fixe) : les suivantes attendent leur tour ; l'expéditeur d'un message n'est pas
   authentifié (le champ « auteur » fait foi).
+- La lecture des CV ne traite pas les CV scannés (images) et se trompe sur les mises en page
+  inhabituelles : la vérification humaine est nécessaire.
+- La base est partagée par tous les visiteurs de l'application, sans compte utilisateur.
 - La surqualification n'est pas prise en compte.
 - Le scénario pédagogique a été construit pour provoquer un désaccord ; les données
   aléatoires ne le sont pas et servent seulement à tester.

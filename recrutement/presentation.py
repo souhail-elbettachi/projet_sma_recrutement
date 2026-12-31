@@ -112,6 +112,8 @@ def resume_tours(journal: list) -> list:
 def phrase_progres(e: dict, noms: dict) -> str:
     """Phrase affichée en direct pour une étape du protocole (voir lancer_session.py)."""
     etape, tour = e["etape"], e.get("tour", 0)
+    if etape == "attente":
+        return "Une autre session est en cours : celle-ci démarrera juste après."
     if etape == "demande":
         return "Le coordinateur demande à chaque agent une évaluation indépendante."
     if etape == "evaluation":

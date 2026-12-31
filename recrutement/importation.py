@@ -56,13 +56,21 @@ def _liste(texte: str) -> list:
     return [x.strip() for x in re.split(r"[|,]", texte) if x.strip()]
 
 
+def decoder(contenu: bytes) -> str:
+    """Texte d'un CSV : UTF-8, sinon Windows-1252 (Excel en français enregistre ainsi)."""
+    try:
+        return contenu.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return contenu.decode("cp1252", errors="replace")
+
+
 def lire(contenu: bytes, nom_fichier: str, poste: dict, noms_existants=()) -> list:
     """Analyse le fichier. Renvoie une entrée par ligne :
     {"ligne", "nom", "donnees", "erreurs"} (erreurs vide = ligne importable)."""
     if nom_fichier.lower().endswith((".xlsx", ".xls")):
         tableau = pd.read_excel(io.BytesIO(contenu), dtype=str)
     else:
-        texte = contenu.decode("utf-8-sig", errors="replace")
+        texte = decoder(contenu)
         tableau = pd.read_csv(io.StringIO(texte), sep=None, engine="python", dtype=str)
     tableau = tableau.fillna("")
     tableau.columns = [str(c).strip().lower() for c in tableau.columns]
