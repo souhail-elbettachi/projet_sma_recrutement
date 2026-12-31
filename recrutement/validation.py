@@ -25,6 +25,8 @@ def valider_poste(donnees: dict, categories=None) -> list:
     if not isinstance(competences, dict) or not competences:
         erreurs.append("indiquez au moins une compétence technique")
     else:
+        if len({str(n).strip().lower() for n in competences}) < len(competences):
+            erreurs.append("une compétence est présente deux fois")
         for nom, exigence in competences.items():
             if not str(nom).strip():
                 erreurs.append("une compétence n'a pas de nom")

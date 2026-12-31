@@ -94,3 +94,16 @@ def test_sessions_simultanees():
         sortie, _ = processus.communicate(timeout=90)
         assert processus.returncode == 0, sortie
     assert len(base.sessions()) == 3
+
+
+def test_competence_en_double_refusee():
+    niveau = {"niveau": 3, "obligatoire": False}
+    with pytest.raises(base.DonneesInvalides, match="deux fois"):
+        base.ajouter_poste("Testeur", {**POSTE, "competences": {"Selenium": niveau, "selenium": niveau}})
+
+
+def test_supprimer_une_session():
+    session = base.enregistrer_session("Poste", {"noms": {}})
+    base.enregistrer_decision(session, None, "essai", None, "pondere")
+    base.supprimer("sessions", session)
+    assert base.sessions() == [] and base.decisions(session) == []

@@ -66,21 +66,46 @@ Aucun serveur à installer : le serveur XMPP intégré à SPADE démarre avec ch
 Le PDF est lu, le formulaire est prérempli, et le recruteur vérifie avant d'enregistrer. Un
 exemple est fourni : `docs/exemples/cv_fictif.pdf`.
 
+- Le lecteur relève des faits (dates, diplômes, compétences citées) ; les années d'expérience et le
+  Bac+N sont calculés par le code. Un diplôme en cours n'est pas compté comme obtenu.
 - Chaque valeur est affichée avec l'extrait du CV qui la justifie ; l'absent reste « non renseigné ».
-- Le niveau d'une compétence n'est repris que s'il est écrit (« Python 4/5 », « SQL (avancé) »).
+- Une compétence citée sans niveau reste vide. Un niveau estimé d'après l'usage peut être appliqué,
+  à la demande du recruteur seulement.
 - L'entretien n'est jamais déduit d'un CV. La lecture ne note pas et ne choisit pas.
-- Le fichier PDF n'est pas conservé.
+- Le fichier PDF n'est pas conservé par l'application.
 
-Par défaut, la lecture se fait **par règles**, sans rien envoyer à l'extérieur. Une **IA** peut la
-remplacer : toute API compatible OpenAI, par exemple Ollama en local. Variables d'environnement
-(ou « Secrets » de l'hébergeur, jamais dans le dépôt) :
+Deux lecteurs : **par règles** (toujours disponible, rien n'est envoyé) et **par IA**, qui voit le
+texte et l'image des pages et lit donc aussi les CV scannés. Si l'IA échoue, les règles prennent le relais.
 
-    IA_URL = "http://localhost:11434/v1"
-    IA_MODELE = "nom-du-modele"
-    IA_CLE = ""
+### Activer Gemini
 
-Une valeur proposée par l'IA dont l'extrait ne figure pas dans le CV est rejetée. Avec une API
-distante, le texte du CV quitte la machine : l'interface le signale et l'IA est désactivée par défaut.
+Créer une clé sur [Google AI Studio](https://aistudio.google.com), puis renseigner les « Secrets » de
+Streamlit Community Cloud, ou en local le fichier `.streamlit/secrets.toml` (ignoré par Git) :
+
+    IA_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+    IA_MODELE = "gemini-3.5-flash"
+    IA_CLE = "votre clé"
+
+Avec l'accès gratuit, Google peut réutiliser les contenus envoyés : **CV fictifs seulement**. Pour de
+vrais CV, un modèle local convient (Ollama : `IA_URL = "http://localhost:11434/v1"`, modèle qui lit
+les images).
+
+### Fiabilité
+
+    python mesurer_cv.py          # par règles
+    python mesurer_cv.py --ia     # par IA
+
+Mesure sur 20 CV fictifs (4 profils, 5 mises en page, 12 champs par CV) :
+
+| Mise en page | Règles |
+|---|---|
+| Simple, deux colonnes, dates à droite | 144/144 |
+| Anglais | 45/48 |
+| Scanné | 0/48 (refusé) |
+| **Total** | **189/240 (78,8 %)** |
+
+Ces CV ont été écrits avec le lecteur : les règles feront moins bien sur des CV réels. La mesure par IA
+reste à faire avec une clé.
 
 ## Les agents
 
@@ -170,6 +195,7 @@ Ces candidats sont fictifs : les chiffres décrivent le système, pas de vrais r
 | `recrutement/demonstration.py` | scénario pédagogique et données aléatoires |
 | `lancer_session.py` | lancement d'une session |
 | `experience.py` | négociation comparée au vote simple |
+| `cv_fictifs.py`, `mesurer_cv.py` | CV fictifs et mesure de la lecture |
 
 ## Tests
 
@@ -184,8 +210,8 @@ Ces candidats sont fictifs : les chiffres décrivent le système, pas de vrais r
 - Les agents suivent des règles fixes : une même session donne toujours le même résultat.
 - Une seule session à la fois (port 5222 fixe) : les suivantes attendent leur tour ; l'expéditeur d'un message n'est pas
   authentifié (le champ « auteur » fait foi).
-- La lecture des CV ne traite pas les CV scannés (images) et se trompe sur les mises en page
-  inhabituelles : la vérification humaine est nécessaire.
+- La lecture des CV peut se tromper, surtout par règles sur une mise en page inhabituelle : la
+  vérification humaine est nécessaire. Sans IA, les CV scannés sont refusés.
 - La base est partagée par tous les visiteurs de l'application, sans compte utilisateur.
 - La surqualification n'est pas prise en compte.
 - Le scénario pédagogique a été construit pour provoquer un désaccord ; les données

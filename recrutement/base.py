@@ -158,13 +158,14 @@ def _anonymiser_sessions(c, candidats_supprimes: set) -> None:
 
 
 def supprimer(table: str, identifiant: int) -> None:
-    """Supprime un poste (et ses candidats) ou un candidat, y compris dans les sessions passées."""
-    if table not in ("postes", "candidats"):
+    """Supprime une session, un candidat ou un poste (et ses candidats), y compris des sessions passées."""
+    if table not in ("postes", "candidats", "sessions"):
         raise ValueError("Table inconnue")
     with connexion() as c:
-        colonne = "poste_id" if table == "postes" else "id"
-        cles = {f"C{r['id']}" for r in c.execute(f"SELECT id FROM candidats WHERE {colonne} = ?", (identifiant,))}
-        _anonymiser_sessions(c, cles)
+        if table != "sessions":
+            colonne = "poste_id" if table == "postes" else "id"
+            cles = {f"C{r['id']}" for r in c.execute(f"SELECT id FROM candidats WHERE {colonne} = ?", (identifiant,))}
+            _anonymiser_sessions(c, cles)
         c.execute(f"DELETE FROM {table} WHERE id = ?", (identifiant,))
 
 

@@ -17,6 +17,7 @@ from recrutement.catalogue import suggestions
 from recrutement.evaluation import AGENTS, QUALITES
 from recrutement.presentation import (GRAVITES, arguments_entendus, axes_radar, export_csv, journal_ordonne,
                                       nom_agent, phrase, phrase_progres, resume_tours)
+from recrutement.lecture_cv import simple
 from recrutement.vote import METHODES, classer, ecarts_pour_gagner, vote_pondere
 
 RACINE = Path(__file__).parent
@@ -141,11 +142,15 @@ def formulaire_poste(existant: dict | None = None):
         st.caption("Poids de chaque agent dans le vote pondéré (1 à 5)")
         poids = {a: st.slider(court(a), 1, 5, int(e.get("poids", {}).get(a, 2)), key=f"{k}w{a}") for a in AGENTS}
     veto = st.multiselect("Agents dont une réserve bloquante écarte le candidat (droit de veto)", list(AGENTS),
-                          default=e.get("veto", list(AGENTS)), format_func=court, key=f"{k}veto",
+                          default=e.get("veto", list(AGENTS)), format_func=court, key=f"{k}veto", placeholder="Aucun",
                           help="Sans droit de veto, une réserve bloquante pèse dans la négociation "
                                "mais n'écarte pas le candidat.")
 
     if st.button("Enregistrer le poste", type="primary", key=f"{k}ok", icon=":material/save:"):
+        noms_saisis = [n.strip().lower() for n, _, _ in lignes if n and n.strip()]
+        if len(set(noms_saisis)) < len(noms_saisis):
+            st.error("Une compétence est présente deux fois : gardez une seule ligne.")
+            return
         donnees = {
             "categorie": categorie,
             "competences": {n.strip(): {"niveau": int(v), "obligatoire": o} for n, v, o in lignes if n and n.strip()},
@@ -203,12 +208,13 @@ def page_postes():
     st.header("Postes à pourvoir")
     haut = st.columns([2, 3, 2], vertical_alignment="bottom")
     categorie = filtre_categorie("cat_postes", haut[0])
-    recherche = haut[1].text_input("Rechercher", placeholder="Intitulé ou compétence", key="rech_postes").lower()
+    recherche = haut[1].text_input("Rechercher", placeholder="Intitulé ou compétence", key="rech_postes")
+    cherche = simple(recherche)
     if haut[2].button("Nouveau poste", type="primary", icon=":material/add:", width="stretch"):
         dialogue_nouveau_poste()
 
     postes = [p for p in base.postes(categorie)
-              if recherche in p["titre"].lower() or any(recherche in n.lower() for n in p["competences"])]
+              if cherche in simple(p["titre"]) or any(cherche in simple(n) for n in p["competences"])]
     nombres = {p["id"]: len(base.candidats(p["id"])) for p in postes}
     if not postes:
         st.info("Aucun poste ne correspond. Créez-en un ou chargez des données de démonstration ci-dessous.")
@@ -324,10 +330,10 @@ def dialogue_cv(poste):
     st.markdown(f"Poste : **{poste['titre']}**. Le CV préremplit le formulaire ; **vous vérifiez avant d'enregistrer**.")
     avec_ia = False
     if lecture_cv.ia_configuree():
-        avec_ia = st.toggle("Lire avec l'IA", value=lecture_cv.ia_locale(), key="cv_ia")
+        avec_ia = st.toggle("Lire avec l'IA (plus fiable, lit aussi les CV scannés)", value=True, key="cv_ia")
         if avec_ia and not lecture_cv.ia_locale():
-            st.warning(f"Le texte du CV sera envoyé à {lecture_cv.ia_hote()} (sans courriel, téléphone ni liens, "
-                       "mais avec le nom). Utilisez un CV fictif ou obtenez l'accord du candidat.")
+            st.warning(f"**CV fictifs seulement.** Le CV entier est envoyé à {lecture_cv.ia_hote()} et peut être "
+                       "réutilisé par ce service.", icon=":material/privacy_tip:")
     fichier = st.file_uploader("CV au format PDF", type=["pdf"], key=f"cv{poste['id']}", max_upload_size=5)
     if not fichier:
         st.caption("Le fichier n'est pas conservé : seules les valeurs que vous enregistrez le sont.")
@@ -345,12 +351,18 @@ def dialogue_cv(poste):
         st.session_state["lecture_cv"] = cache
     lu = cache[1]
     st.success(f"{len(lu['preuves'])} information(s) trouvée(s) · lecture par {lu['lecteur']}")
-    for remarque in lu["remarques"]:
-        st.caption(f"À vérifier : {remarque}")
-    with st.expander("D'où vient chaque valeur ?", expanded=True):
-        st.dataframe([{"Champ": c, "Extrait du CV": t} for c, t in lu["preuves"].items()],
-                     hide_index=True, width="stretch")
-    formulaire_candidat(poste, prerempli={"nom": lu["nom"], **lu["donnees"]}, source=source)
+    if lu["remarques"]:
+        st.warning("**À vérifier**\n" + "\n".join(f"- {r}" for r in lu["remarques"]))
+    donnees = lu["donnees"]
+    if lu["estimations"]:
+        niveaux = ", ".join(f"{c} {n}/5" for c, n in lu["estimations"].items())
+        if st.toggle(f"Remplir avec des niveaux estimés : {niveaux}", key=f"{source}estimer",
+                     help="Estimation d'après l'usage dans le CV (3 : projet ou expérience ; 2 : simple mention). "
+                          "Le CV ne donne pas ces niveaux : corrigez-les."):
+            donnees, source = lecture_cv.appliquer_estimations(lu), f"{source}est_"
+    with st.expander("D'où vient chaque valeur ?"):
+        st.table([{"Champ": c, "Extrait du CV": t} for c, t in lu["preuves"].items()])
+    formulaire_candidat(poste, prerempli={"nom": lu["nom"], **donnees}, source=source)
 
 
 @st.dialog("Modifier le candidat", width="large")
@@ -451,7 +463,7 @@ def page_candidats():
         st.session_state["poste_candidats"] = next((p for p in options if p and p["id"] == choisi), None)
     poste = haut[1].selectbox("Poste", options, key="poste_candidats", format_func=lambda p: (
         "Tous les postes" if p is None else f"{p['titre']} (n° {p['id']})"))
-    recherche = haut[2].text_input("Rechercher", placeholder="Nom", key="rech_candidats").lower()
+    recherche = haut[2].text_input("Rechercher", placeholder="Nom", key="rech_candidats")
     depuis_cv, nouveau, importer, _ = st.columns([2, 2, 2, 3])
     aide = None if poste else "Choisissez d'abord un poste."
     if depuis_cv.button("Depuis un CV (PDF)", type="primary", icon=":material/description:", width="stretch",
@@ -465,7 +477,7 @@ def page_candidats():
         dialogue_import(poste)
 
     postes = [poste] if poste else base.postes(categorie)
-    elements = [(c, p) for p in postes for c in base.candidats(p["id"]) if recherche in c["nom"].lower()]
+    elements = [(c, p) for p in postes for c in base.candidats(p["id"]) if simple(recherche) in simple(c["nom"])]
     if not elements:
         st.info("Aucun candidat pour cette sélection.")
     else:
@@ -568,7 +580,8 @@ def page_evaluation():
         retenus = inscrits
     else:
         noms = {c["id"]: c["nom"] for c in inscrits}
-        choisis = st.multiselect("Candidats à comparer", list(noms), format_func=noms.get, key=f"sel{poste['id']}")
+        choisis = st.multiselect("Candidats à comparer", list(noms), format_func=noms.get, key=f"sel{poste['id']}",
+                                 placeholder="Choisissez des candidats")
         retenus = [c for c in inscrits if c["id"] in choisis]
     nombre = len(retenus)
     if nombre < 2:
@@ -592,12 +605,16 @@ def page_evaluation():
 
 def graphique(series: dict, noms: dict, titre: str):
     figure = go.Figure([go.Bar(name=n, x=[noms[c] for c in noms], y=[v[c] for c in noms]) for n, v in series.items()])
-    figure.update_layout(title=titre, barmode="group", yaxis_title="Note sur 100", yaxis_range=[0, 105],
-                         height=380, margin={"t": 50, "b": 20}, legend={"orientation": "h", "y": -0.2})
+    st.markdown(f"**{titre}**")
+    figure.update_layout(barmode="group", yaxis_title="Note sur 100", yaxis_range=[0, 105],
+                         height=420, margin={"t": 60, "b": 20}, xaxis={"automargin": True, "tickangle": -45},
+                         legend={"orientation": "h", "y": 1.02, "yanchor": "bottom"})
     st.plotly_chart(figure)
 
 
-def statut(c, exclus) -> str:
+def statut(c, exclus, consensus=None) -> str:
+    if consensus is not None and c == consensus:
+        return "Accord unanime"
     return "Écarté" if c in exclus else "Admissible"
 
 
@@ -637,7 +654,7 @@ def en_bref(s, methode, final, votes, noms, poids, exclus) -> list:
 
 def onglet_classement(s, final, votes, noms, poids, exclus):
     st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}",
-               "Statut": "Accord unanime" if c == s["consensus"] else statut(c, exclus)}
+               "Statut": statut(c, exclus, s["consensus"])}
               for i, (c, sc) in enumerate(final, 1)])
     if s["consensus"]:
         meilleur = max((sc for c, sc in final if c not in exclus), default=None)
@@ -713,7 +730,7 @@ def onglet_explication(s, gagnant, votes, noms, poids, exclus):
     st.caption("Vote de chaque agent (note de son domaine, sur 100) et poids fixés pour le poste.")
     ponderes = vote_pondere(votes, poids)
     colonnes = {f"{court(a)} ×{poids[a]}": a for a in AGENTS}
-    lignes = [{"Candidat": noms[c], "Statut": statut(c, exclus), **{t: votes[a][c] for t, a in colonnes.items()},
+    lignes = [{"Candidat": noms[c], "Statut": statut(c, exclus, s["consensus"]), **{t: votes[a][c] for t, a in colonnes.items()},
                "Score pondéré": ponderes[c]} for c, _ in classer("pondere", votes, poids, exclus)]
     barre = {t: st.column_config.ProgressColumn(t, min_value=0, max_value=100, format="%.0f")
              for t in [*colonnes, "Score pondéré"]}
@@ -778,7 +795,7 @@ def onglet_radar(s, final, noms, exclus):
     gauche, droite = st.columns([1, 2])
     cible = gauche.selectbox("Candidat", ordre, format_func=noms.get, key=f"radar{s['id']}")
     autres = droite.multiselect("Comparer avec", [c for c in ordre if c != cible], format_func=noms.get,
-                                max_selections=2, key=f"radar_cmp{s['id']}")
+                                max_selections=2, key=f"radar_cmp{s['id']}", placeholder="Choisissez jusqu'à deux candidats")
     axes = axes_radar(poste, profils[cible])
     libelles = [a + (" ?" if v is None else "") for a, v in axes]
     figure = go.Figure()
@@ -789,12 +806,12 @@ def onglet_radar(s, final, noms, exclus):
         figure.add_trace(go.Scatterpolar(r=valeurs + valeurs[:1], theta=libelles + libelles[:1], name=noms[c],
                                          fill="toself", opacity=0.55 if c == cible else 0.35))
     figure.update_layout(polar={"radialaxis": {"range": [0, 150], "ticksuffix": " %"}}, height=520,
-                         margin={"t": 30, "b": 30}, legend={"orientation": "h", "y": -0.1})
+                         margin={"t": 40, "b": 40, "l": 110, "r": 110}, legend={"orientation": "h", "y": -0.1})
     graphe, details = st.columns([3, 2])
     with graphe:
         st.plotly_chart(figure)
     with details, st.container(border=True):
-        st.markdown(f"**{noms[cible]}** · {statut(cible, exclus)}")
+        st.markdown(f"**{noms[cible]}** · {statut(cible, exclus, s["consensus"])}")
         manques = [(a, v) for a, v in axes if v is not None and v < 100]
         forts = [a for a, v in axes if v is not None and v >= 100]
         inconnus = [a for a, v in axes if v is None]
@@ -905,6 +922,8 @@ def page_resultats():
         st.caption(f"{s.get('categorie', base.CATEGORIE_DEFAUT)} · {len(noms)} candidat(s) comparé(s) · "
                    "outil d'aide à la décision : la décision finale appartient au recruteur.")
 
+    bouton_supprimer("Supprimer cette session", f"ss{s['id']}", lambda: base.supprimer("sessions", s["id"]))
+
     onglets = st.tabs(["Classement", "Pourquoi ce résultat ?", "Profil et poste", "Négociation",
                        "Avis des agents", "Et si ?", "Décision"])
     with onglets[0]:
@@ -918,13 +937,22 @@ def page_resultats():
     with onglets[4]:
         onglet_avis(s, noms)
     with onglets[5]:
-        st.caption("Analyse de sensibilité : modifiez les priorités sans relancer les agents "
-                   "(les poids n'interviennent pas dans la négociation).")
+        st.caption("Que donnerait le vote pondéré avec d'autres priorités ? Les agents ne sont pas relancés"
+                   + (" et l'accord unanime n'est pas prioritaire ici." if s["consensus"] else "."))
         colonnes = st.columns(4)
         essai = {a: colonnes[i].slider(court(a), 1, 5, int(poids[a]), key=f"s{s['id']}{a}")
                  for i, a in enumerate(AGENTS)}
-        st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}", "Statut": statut(c, exclus)}
-                  for i, (c, sc) in enumerate(classer("pondere", votes, essai, exclus, s["consensus"]), 1)])
+        essais = classer("pondere", votes, essai, exclus)
+        premier = essais[0][0]
+        if premier in exclus:
+            st.info("Tous les candidats sont écartés : les priorités n'y changent rien.")
+        elif premier == gagnant:
+            st.info(f"Avec ces priorités, le vote donne aussi **{noms[premier]}**.")
+        else:
+            st.info(f"Avec ces priorités, le vote seul donnerait **{noms[premier]}** "
+                    f"au lieu de {noms[gagnant]}.")
+        st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}", "Statut": statut(c, exclus, s["consensus"])}
+                  for i, (c, sc) in enumerate(essais, 1)])
     with onglets[6]:
         onglet_decision(s, methode, gagnant, noms, exclus)
 
@@ -934,21 +962,33 @@ def page_resultats():
 # ---------------------------------------------------------------------------
 
 st.set_page_config(page_title="Décision collective", page_icon=":material/how_to_vote:", layout="wide")
+try:  # réglages de l'IA : « Secrets » de l'hébergeur ou .streamlit/secrets.toml
+    for cle in ("IA_URL", "IA_MODELE", "IA_CLE"):
+        if cle in st.secrets:
+            os.environ[cle] = str(st.secrets[cle])
+except FileNotFoundError:
+    pass  # aucun secret : lecture par règles
 if base.meta("demo_initiale") is None:  # premier lancement : de quoi tester tout de suite
     if not base.postes():
         demonstration.charger_tout(graine=2034)
     base.definir_meta("demo_initiale", "1")
 
 PAGES.update({
-    "postes": st.Page(page_postes, title="Postes", icon=":material/work:", url_path="postes", default=True),
+    "postes": st.Page(page_postes, title="Postes", icon=":material/work:", url_path="postes"),
     "candidats": st.Page(page_candidats, title="Candidats", icon=":material/group:", url_path="candidats"),
     "evaluation": st.Page(page_evaluation, title="Évaluation", icon=":material/smart_toy:", url_path="evaluation"),
     "resultats": st.Page(page_resultats, title="Résultats", icon=":material/insights:", url_path="resultats"),
 })
+accueil = st.Page(lambda: st.switch_page(PAGES["postes"]), title="Accueil", default=True, visibility="hidden",
+                  url_path="accueil")  # « / » mène à /postes, qui reste ainsi un lien valable
 navigation = st.navigation({
+    "": [accueil],
     "1 · Préparer": [PAGES["postes"], PAGES["candidats"]],
     "2 · Décider": [PAGES["evaluation"], PAGES["resultats"]],
 })
+if "message" in st.session_state:
+    st.toast(st.session_state.pop("message"), icon=":material/check:")
+navigation.run()
 with st.sidebar:
     st.markdown("### Décision collective")
     st.caption("Système multi-agents d'aide au recrutement")
@@ -958,6 +998,3 @@ with st.sidebar:
     c2.metric("Candidats", sum(len(base.candidats(p["id"])) for p in tous_postes))
     c3.metric("Sessions", len(base.sessions()))
     st.caption("Outil d'aide à la décision. Utilisez des données fictives.")
-if "message" in st.session_state:
-    st.toast(st.session_state.pop("message"), icon=":material/check:")
-navigation.run()
