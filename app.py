@@ -381,6 +381,7 @@ def dialogue_cv(poste):
         return
     contenu = fichier.getvalue()
     source = f"cv{hashlib.sha256(contenu).hexdigest()[:10]}{'ia' if avec_ia else ''}_"
+    source += f"{st.session_state.get('essais_cv', 0)}_"  # un nouvel essai repart d'un formulaire neuf
     cache = st.session_state.get("lecture_cv")
     if not cache or cache[0] != (poste["id"], source):  # une seule lecture par fichier
         try:
@@ -389,7 +390,7 @@ def dialogue_cv(poste):
                 if st.session_state["lectures_ia"] > LECTURES_IA_MAX:
                     avec_ia = False
                     st.info("Limite de lectures par IA atteinte pour cette visite : lecture par règles.")
-            with st.spinner("Lecture du CV…"):
+            with st.spinner("Lecture du CV… (jusqu'à une minute si l'IA est surchargée)" if avec_ia else "Lecture du CV…"):
                 cache = ((poste["id"], source), lecture_cv.lire_cv(contenu, poste, avec_ia))
         except lecture_cv.CvIllisible as erreur:
             st.error(f"Lecture impossible : {erreur}.")
@@ -399,6 +400,9 @@ def dialogue_cv(poste):
     st.success(f"{len(lu['preuves'])} information(s) trouvée(s) · lecture par {lu['lecteur']}")
     if lu["remarques"]:
         st.warning("**À vérifier**\n" + "\n".join(f"- {r}" for r in lu["remarques"]))
+    if avec_ia and not lu["lecteur"].startswith("IA") and st.button("Réessayer avec l'IA", icon=":material/refresh:"):
+        st.session_state["essais_cv"] = st.session_state.get("essais_cv", 0) + 1
+        st.rerun(scope="fragment")
     donnees = lu["donnees"]
     estimes = lecture_cv.estimations_applicables(lu, poste)
     if estimes:
@@ -1009,7 +1013,7 @@ def page_resultats():
 
 st.set_page_config(page_title="Décision collective", page_icon=":material/how_to_vote:", layout="wide")
 try:  # réglages de l'IA : « Secrets » de l'hébergeur ou .streamlit/secrets.toml
-    for cle in ("IA_URL", "IA_MODELE", "IA_CLE"):
+    for cle in ("IA_URL", "IA_MODELE", "IA_CLE", "IA_SECOURS"):
         if cle in st.secrets:
             os.environ[cle] = str(st.secrets[cle])
 except FileNotFoundError:

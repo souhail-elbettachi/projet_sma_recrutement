@@ -16,7 +16,9 @@ import io
 import json
 import math
 import os
+import random
 import re
+import time
 import unicodedata
 from datetime import date
 from urllib.parse import urlparse
@@ -541,7 +543,50 @@ SCHEMA = _objet(
     certifications={"type": "array", "items": _objet(nom=_TEXTE, extrait=_TEXTE)})
 
 ERREURS_IA = {400: "requête ou clé refusée", 401: "clé refusée", 403: "accès refusé", 404: "modèle introuvable",
-              429: "quota gratuit atteint, réessayez plus tard"}
+              429: "quota gratuit atteint, réessayez plus tard", 503: "serveur de l'IA surchargé"}
+ESSAIS = 3            # par modèle, quand la panne est passagère (5xx, délai dépassé)
+DELAI_TOTAL = 75      # secondes, tous essais compris
+SECOURS_GEMINI = ("gemini-3.1-flash-lite", "gemini-2.5-flash")
+
+
+def modeles() -> list:
+    """Modèle choisi, puis modèles de secours (IA_SECOURS : liste séparée par des virgules, vide = aucun)."""
+    secours = os.environ.get("IA_SECOURS")
+    if secours is None:
+        secours = ",".join(SECOURS_GEMINI) if ia_hote() == "generativelanguage.googleapis.com" else ""
+    noms = [os.environ["IA_MODELE"], *(m.strip() for m in secours.split(","))]
+    return [m for m in dict.fromkeys(noms) if m]
+
+
+def _demander(corps: dict) -> tuple:
+    """(modèle, réponse HTTP 200). Panne passagère : nouvel essai après 1 s puis 2 s, puis modèle suivant ;
+    quota atteint ou modèle introuvable : modèle suivant ; clé refusée : arrêt immédiat."""
+    cle, debut, premiere = os.environ.get("IA_CLE", "").strip(), time.monotonic(), None
+    for modele in modeles():
+        for essai in range(ESSAIS):
+            reste = DELAI_TOTAL - (time.monotonic() - debut)
+            if reste <= 3:
+                raise IaIndisponible(premiere or "serveur trop lent")
+            try:
+                reponse = requests.post(os.environ["IA_URL"].rstrip("/") + "/chat/completions",
+                                        timeout=min(45, reste), allow_redirects=False,
+                                        headers={"Authorization": f"Bearer {cle}"} if cle else {},
+                                        json={**corps, "model": modele})
+                code = reponse.status_code
+            except requests.RequestException:
+                code = None
+            if code == 200:
+                return modele, reponse
+            message = "serveur injoignable ou trop lent" if code is None else \
+                f"{ERREURS_IA.get(code, 'erreur du serveur')} (code {code})"
+            premiere = premiere or message
+            if code in (400, 401, 403):
+                raise IaIndisponible(message)
+            if code is not None and code < 500:
+                break
+            if essai < ESSAIS - 1:
+                time.sleep(2 ** essai + random.random() / 2)
+    raise IaIndisponible(premiere)
 
 
 def lire_par_ia(texte: str, images: list, poste: dict, aujourd_hui: date | None = None) -> dict:
@@ -553,20 +598,10 @@ def lire_par_ia(texte: str, images: list, poste: dict, aujourd_hui: date | None 
     contenu = [{"type": "text", "text": json.dumps(demande, ensure_ascii=False)
                 + "\n\n<cv>\n" + (texte or "(CV scanné : lis les images)") + "\n</cv>"}]
     contenu += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{i}"}} for i in images]
-    cle = os.environ.get("IA_CLE", "").strip()
-    try:
-        reponse = requests.post(
-            os.environ["IA_URL"].rstrip("/") + "/chat/completions", timeout=90, allow_redirects=False,
-            headers={"Authorization": f"Bearer {cle}"} if cle else {},
-            json={"model": os.environ["IA_MODELE"], "temperature": 0,
-                  "response_format": {"type": "json_schema",
-                                      "json_schema": {"name": "cv", "strict": True, "schema": SCHEMA}},
-                  "messages": [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": contenu}]})
-    except requests.RequestException as erreur:
-        raise IaIndisponible("serveur injoignable ou trop lent") from erreur
-    if reponse.status_code != 200:
-        raise IaIndisponible(f"{ERREURS_IA.get(reponse.status_code, 'erreur du serveur')} "
-                             f"(code {reponse.status_code})")
+    modele, reponse = _demander({
+        "temperature": 0,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "cv", "strict": True, "schema": SCHEMA}},
+        "messages": [{"role": "system", "content": CONSIGNE}, {"role": "user", "content": contenu}]})
     try:
         brut = reponse.json()["choices"][0]["message"]["content"]
         brut = json.loads(re.sub(r"^\s*```(?:json)?|```\s*$", "", brut))
@@ -574,7 +609,7 @@ def lire_par_ia(texte: str, images: list, poste: dict, aujourd_hui: date | None 
             raise ValueError("objet attendu")
     except (ValueError, KeyError, IndexError, TypeError) as erreur:
         raise IaIndisponible("réponse illisible") from erreur
-    return controler_ia(brut, texte, poste, aujourd_hui)
+    return {**controler_ia(brut, texte, poste, aujourd_hui), "lecteur": f"IA ({modele})"}
 
 
 def _date_ia(valeur, fin: bool, aujourd_hui: date) -> int | None:

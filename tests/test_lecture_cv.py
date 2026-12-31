@@ -13,7 +13,7 @@ from cv_fictifs import DATE, PROFILS, pdf
 from mesurer_cv import comparer, controler, mesurer
 from recrutement import base, demonstration
 from recrutement.lecture_cv import (CvIllisible, IaIndisponible, annees_experience, appliquer_estimations,
-                                    classer_lignes, controler_ia, lire_cv, lire_par_regles, niveau_annonce)
+                                    classer_lignes, controler_ia, lire_cv, lire_par_regles, modeles, niveau_annonce)
 
 POSTE = demonstration.POSTE
 YASSINE, NORA = PROFILS[0], PROFILS[1]
@@ -22,7 +22,7 @@ YASSINE, NORA = PROFILS[0], PROFILS[1]
 @pytest.fixture(autouse=True)
 def base_temporaire(tmp_path, monkeypatch):
     monkeypatch.setenv("BASE_RECRUTEMENT", str(tmp_path / "test.db"))
-    for cle in ("IA_URL", "IA_MODELE", "IA_CLE"):
+    for cle in ("IA_URL", "IA_MODELE", "IA_CLE", "IA_SECOURS"):
         monkeypatch.delenv(cle, raising=False)
 
 
@@ -155,7 +155,7 @@ def test_ia_recoit_texte_et_images_et_remplit_le_formulaire(faux_serveur):
     recus, reponses = faux_serveur
     reponses.append((200, REPONSE))
     lu = lire_cv(pdf(NORA, "deux colonnes"), POSTE, True, DATE)
-    assert lu["lecteur"] == "IA"
+    assert lu["lecteur"] == "IA (essai)"
     assert all(juste for juste, _, _ in comparer(lu, NORA["reponses"]).values())
     chemin, cle, corps = recus[0]
     assert chemin == "/v1beta/openai/chat/completions" and cle == "Bearer cle-secrete"
@@ -179,6 +179,41 @@ def test_panne_de_l_ia_repli_sur_les_regles(faux_serveur, code, contenu, message
     assert "cle-secrete" not in json.dumps(lu)
     with pytest.raises(IaIndisponible):
         lire_cv(pdf(NORA, "simple"), POSTE, True, DATE, repli=False)
+
+
+def test_surcharge_passagere_nouvel_essai(faux_serveur, monkeypatch):
+    monkeypatch.setattr("recrutement.lecture_cv.time.sleep", lambda s: None)
+    recus, reponses = faux_serveur
+    reponses.extend([(503, ""), (503, ""), (200, REPONSE)])
+    assert lire_cv(pdf(NORA, "simple"), POSTE, True, DATE)["lecteur"] == "IA (essai)"
+    assert len(recus) == 3
+
+
+@pytest.mark.parametrize("pannes", [[503] * 3, [429], [404]])
+def test_modele_de_secours(faux_serveur, monkeypatch, pannes):
+    monkeypatch.setattr("recrutement.lecture_cv.time.sleep", lambda s: None)
+    monkeypatch.setenv("IA_SECOURS", "secours")
+    recus, reponses = faux_serveur
+    reponses.extend([(code, "") for code in pannes] + [(200, REPONSE)])
+    assert lire_cv(pdf(NORA, "simple"), POSTE, True, DATE)["lecteur"] == "IA (secours)"
+    assert recus[-1][2]["model"] == "secours"
+
+
+def test_surcharge_durable_et_cle_refusee(faux_serveur, monkeypatch):
+    monkeypatch.setattr("recrutement.lecture_cv.time.sleep", lambda s: None)
+    monkeypatch.setenv("IA_SECOURS", "secours")
+    recus, reponses = faux_serveur
+    reponses.extend([(503, "")] * 6)
+    assert "surchargé" in lire_cv(pdf(NORA, "simple"), POSTE, True, DATE)["remarques"][0]
+    reponses.append((401, ""))
+    lire_cv(pdf(NORA, "simple"), POSTE, True, DATE)
+    assert len(recus) == 7  # inutile d'insister avec une clé refusée
+
+
+def test_secours_gemini_par_defaut(monkeypatch):
+    monkeypatch.setenv("IA_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setenv("IA_MODELE", "gemini-3.5-flash")
+    assert modeles() == ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
 
 
 def test_valeurs_de_l_ia_sans_preuve_ou_mal_formees_rejetees():

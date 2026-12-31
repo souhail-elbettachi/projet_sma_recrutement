@@ -87,6 +87,9 @@ Streamlit Community Cloud, ou en local le fichier `.streamlit/secrets.toml` (ign
     IA_MODELE = "gemini-3.5-flash"
     IA_CLE = "votre clé"
 
+Si Gemini est surchargé (code 503), l'application réessaie, puis passe à un modèle de secours ;
+`IA_SECOURS` permet de choisir cette liste.
+
 Avec l'accès gratuit, Google peut réutiliser les contenus envoyés : **CV fictifs seulement**. Pour de
 vrais CV, un modèle local convient (Ollama : `IA_URL = "http://localhost:11434/v1"`, modèle qui lit
 les images).

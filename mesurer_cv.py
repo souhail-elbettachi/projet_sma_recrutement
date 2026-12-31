@@ -101,6 +101,7 @@ def main() -> int:
         for cle, valeur in tomllib.loads(secrets.read_text(encoding="utf-8")).items():
             if cle.startswith("IA_"):
                 os.environ.setdefault(cle, str(valeur))
+    os.environ["IA_SECOURS"] = ""  # un seul modèle mesuré à la fois
     if options.ia and not ia_configuree():
         print("IA non configurée : définissez IA_URL, IA_MODELE et IA_CLE.", file=sys.stderr)
         return 1
