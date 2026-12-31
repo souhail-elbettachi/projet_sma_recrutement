@@ -52,6 +52,37 @@ def test_01_deux_colonnes():
     assert lu["nom"] == "OMAR TAZI" and lu["donnees"]["annees_experience"] == 7.3
 
 
+def test_01_nom_en_tete_de_la_colonne_de_droite():
+    sortie = io.BytesIO()
+    page = canvas.Canvas(sortie)
+    page.setFont("Helvetica-Bold", 22)
+    page.drawString(220, 785, "LINA FASSI")
+    page.setFont("Helvetica", 10)
+    for x, lignes in ((25, ["CONTACT", "Rabat", "COMPÉTENCES", "SQL : avancé", "LANGUES", "Arabe, français"]),
+                      (220, ["EXPÉRIENCE", "Analyste - Banque Démo", "01/2022 - 12/2023", "FORMATION",
+                             "Master Statistiques", "2019 - 2021"])):
+        for i, ligne in enumerate(lignes):
+            page.drawString(x, 730 - 15 * i, ligne)
+    page.save()
+    lu = lire_cv(sortie.getvalue(), POSTE, aujourd_hui=JOUR)
+    assert lu["nom"] == "LINA FASSI" and lu["donnees"]["annees_experience"] == 2.0
+
+
+def test_01_dates_a_droite_et_sous_titre_long():
+    """« … recherche un stage de fin d'études » ne doit pas faire croire à une seconde colonne."""
+    sortie = io.BytesIO()
+    page = canvas.Canvas(sortie)
+    for i, (texte, dates) in enumerate([
+            ("Adam Cherkaoui", ""), ("Étudiant en Master Informatique, recherche un stage de fin d'études", ""),
+            ("Formation", ""), ("Master Informatique", "2025 - 2027"), ("Licence Informatique", "2022 - 2025"),
+            ("Stages", ""), ("Stagiaire développeur", "06/2025 - 08/2025"), ("Compétences", ""), ("Python", "")]):
+        page.drawString(50, 780 - 16 * i, texte)
+        page.drawRightString(545, 780 - 16 * i, dates)
+    page.save()
+    d = lire_cv(sortie.getvalue(), POSTE, aujourd_hui=JOUR)["donnees"]
+    assert d["annees_experience"] == 0.2 and d["niveau_etudes"] == 3
+
+
 def test_02_competence_sans_niveau_estimee():
     assert lire("Compétences\nPython, Git\nProjets\nSite en Python")["estimations"] == {"Python": 3, "Git": 2}
 

@@ -93,15 +93,23 @@ def _texte(mots: list) -> str:
     return "\n".join(" ".join(m["text"] for m in ligne) for ligne in _lignes(mots))
 
 
+def _traverse(ligne: list, x: float) -> bool:
+    """La ligne passe-t-elle d'une colonne à l'autre ? Oui si un mot est sur x, ou si l'espace
+    autour de x est celui d'une phrase ordinaire."""
+    gauche = [m["x1"] for m in ligne if m["x0"] < x]
+    droite = [m["x0"] for m in ligne if m["x0"] >= x]
+    return bool(gauche and (max(gauche) > x + 4 or droite and min(droite) - max(gauche) < 9))
+
+
 def _gouttiere(lignes: list, largeur: float) -> float | None:
     """Abscisse du blanc vertical qui sépare deux colonnes, ou None.
     Il faut un titre de rubrique de chaque côté : des dates alignées à droite ne sont pas une colonne."""
     meilleur = None
     for x in range(int(largeur * 0.22), int(largeur * 0.78), 3):
-        traversees = sum(any(m["x0"] < x + 4 and m["x1"] > x - 4 for m in l) for l in lignes)
+        traversees = sum(_traverse(l, x) for l in lignes)
         if traversees > 0.2 * len(lignes):
             continue
-        cotes = [[[m for m in l if (m["x0"] >= x) == droite] for l in lignes] for droite in (False, True)]
+        cotes = [[[m for m in l if (m["x0"] >= x) == droite] for l in lignes if not _traverse(l, x)] for droite in (False, True)]
         titres = [sum(rubrique(" ".join(m["text"] for m in l)) is not None for l in cote if l) for cote in cotes]
         if min(titres) >= 1 and (meilleur is None or (sum(titres), -traversees) > meilleur[0]):
             meilleur = ((sum(titres), -traversees), x)
@@ -115,13 +123,18 @@ def _texte_page(mots: list, largeur: float) -> str:
         return _texte(mots)
     blocs, gauche, droite = [], [], []
     for ligne in lignes:
-        if any(m["x0"] < x - 4 and m["x1"] > x + 4 for m in ligne):  # ligne sur toute la largeur
+        if _traverse(ligne, x):  # ligne sur toute la largeur
             blocs += [gauche, droite, ligne]
             gauche, droite = [], []
         else:
             gauche += [m for m in ligne if m["x0"] < x]
             droite += [m for m in ligne if m["x0"] >= x]
-    # une ligne vide marque la fin de chaque colonne
+    # la colonne qui porte le plus gros texte (le nom) se lit en premier
+    def taille(bloc):
+        return max((m["bottom"] - m["top"] for m in bloc), default=0)
+
+    if not blocs and taille(droite) > taille(gauche) * 1.2:
+        gauche, droite = droite, gauche
     return "\n\n".join(_texte(b) for b in [*blocs, gauche, droite] if b)
 
 
@@ -157,10 +170,11 @@ def texte_ocr(contenu: bytes) -> str:
                         continue
                     ligne = (d["block_num"][i], d["par_num"][i], d["line_num"][i])
                     hauts[ligne] = min(hauts.get(ligne, d["top"][i]), d["top"][i])
-                    mots.append({"text": texte, "x0": d["left"][i] * echelle, "ligne": ligne,
+                    mots.append({"text": texte, "x0": d["left"][i] * echelle, "ligne": ligne, "hauteur": d["height"][i],
                                  "x1": (d["left"][i] + d["width"][i]) * echelle})
                 for mot in mots:  # tous les mots d'une ligne ont la même hauteur
                     mot["top"] = hauts[mot["ligne"]] * echelle
+                    mot["bottom"] = mot["top"] + mot["hauteur"] * echelle
                 pages.append(_texte_page(mots, page.width))
     except pytesseract.TesseractNotFoundError as erreur:
         raise CvIllisible("ce CV est scanné et l'OCR Tesseract n'est pas installé : activez l'IA ou saisissez "
