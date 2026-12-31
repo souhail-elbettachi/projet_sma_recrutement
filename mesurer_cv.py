@@ -4,6 +4,7 @@
     python mesurer_cv.py --ia           lecture par IA (réglages : variables d'environnement
                                         ou .streamlit/secrets.toml, jamais dans le dépôt)
     python mesurer_cv.py --ia --details affiche aussi chaque erreur
+    python mesurer_cv.py --controle     8 autres CV, écrits après le lecteur (texte seul, par règles)
 
 Chaque CV compte 12 champs : nom, 4 compétences, années (à 0,5 près), niveau d'études, domaine,
 3 thèmes et certifications. Un champ laissé vide alors que le CV donne l'information est une erreur.
@@ -16,10 +17,11 @@ import time
 import tomllib
 from pathlib import Path
 
+from cv_controle import CONTROLE
 from cv_fictifs import CITE, DATE, MISES_EN_PAGE, tous
 from recrutement import demonstration
 from recrutement.evaluation import correspond
-from recrutement.lecture_cv import CvIllisible, IaIndisponible, ia_configuree, lire_cv, simple
+from recrutement.lecture_cv import CvIllisible, IaIndisponible, ia_configuree, lire_cv, lire_par_regles, simple
 
 POSTE = demonstration.POSTE
 
@@ -37,7 +39,8 @@ def comparer(lu: dict | None, attendu: dict) -> dict:
         valeur = CITE if valeur is None and c in lu["estimations"] else valeur
         resultat[c] = (valeur == attendu[c], valeur, attendu[c])
     annees = d["annees_experience"]
-    resultat["annees"] = (annees is not None and abs(annees - attendu["annees"]) <= 0.5, annees, attendu["annees"])
+    resultat["annees"] = (annees is None if attendu["annees"] is None else
+                          annees is not None and abs(annees - attendu["annees"]) <= 0.5, annees, attendu["annees"])
     resultat["niveau"] = (d["niveau_etudes"] == attendu["niveau"], d["niveau_etudes"], attendu["niveau"])
     resultat["domaine"] = (correspond(d["domaine_etudes"], attendu["domaine"]), d["domaine_etudes"], attendu["domaine"])
     themes = d["projets"][0]["themes"]
@@ -69,12 +72,30 @@ def mesurer(avec_ia: bool = False, pause: float = 0, details: bool = False) -> d
     return bilan
 
 
+def controler(details: bool = False) -> tuple:
+    """(champs justes, total) sur les CV de contrôle."""
+    justes = total = 0
+    for texte, attendu in CONTROLE:
+        champs = comparer(lire_par_regles(texte, POSTE, DATE), attendu)
+        justes += sum(juste for juste, _, _ in champs.values())
+        total += len(champs)
+        for champ, (juste, valeur, bonne) in champs.items():
+            if details and not juste:
+                print(f"  {attendu['nom']} · {champ} : lu {valeur!r}, attendu {bonne!r}")
+    return justes, total
+
+
 def main() -> int:
     analyse = argparse.ArgumentParser(description="Fiabilité de la lecture des CV")
     analyse.add_argument("--ia", action="store_true")
     analyse.add_argument("--details", action="store_true")
     analyse.add_argument("--pause", type=float, default=7, help="secondes entre deux appels à l'IA (quota)")
+    analyse.add_argument("--controle", action="store_true")
     options = analyse.parse_args()
+    if options.controle:
+        justes, total = controler(options.details)
+        print(f"CV de contrôle, lecture par règles : {justes}/{total} ({100 * justes / total:.1f} %)")
+        return 0
     secrets = Path(__file__).parent / ".streamlit" / "secrets.toml"
     if options.ia and secrets.exists():
         for cle, valeur in tomllib.loads(secrets.read_text(encoding="utf-8")).items():

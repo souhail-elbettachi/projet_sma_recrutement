@@ -12,7 +12,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 import streamlit as st
 
-from recrutement import base, demonstration, importation, lecture_cv
+from recrutement import base, demonstration, espaces, importation, lecture_cv
 from recrutement.catalogue import suggestions
 from recrutement.evaluation import AGENTS, QUALITES
 from recrutement.presentation import (GRAVITES, arguments_entendus, axes_radar, export_csv, journal_ordonne,
@@ -26,6 +26,7 @@ ICONES = {"technique": ":material/code:", "experience": ":material/work_history:
 COURTS = {"technique": "Technique", "experience": "Expérience", "formation": "Formation",
           "comportemental": "Comportement"}
 INCONNU = "non renseigné"
+LECTURES_IA_MAX = 15  # par visite, pour préserver le quota gratuit
 PAGES = {}  # pages de navigation, remplies en bas du fichier
 
 
@@ -35,6 +36,50 @@ def court(agent: str) -> str:
 
 def valeur(v, suffixe="/5") -> str:
     return INCONNU if v is None else f"{v:g}{suffixe}"
+
+
+def adresse() -> dict:
+    """Paramètres à garder dans l'adresse quand on change de page (espace du visiteur)."""
+    espace = st.session_state.get("espace")
+    return {"espace": espace} if espace else {}
+
+
+def sur_telephone() -> bool:
+    return "Mobi" in (st.context.headers.get("User-Agent") or "")
+
+
+def tableau(lignes: list) -> None:
+    """Tableau ; sur téléphone, une fiche par ligne pour ne rien couper."""
+    if not sur_telephone():
+        st.table(lignes)
+        return
+    for ligne in lignes:
+        with st.container(border=True):
+            (titre, premier), *reste = ligne.items()
+            st.markdown(f"**{premier}**" if titre in ("Candidat", "Agent", "Champ", "Méthode")
+                        else f"**{titre} {premier}**")
+            st.markdown("  \n".join(f"{c} : {v}" for c, v in reste))
+
+
+def choisir_ligne(lignes: list, cle: str, hauteur: int, aide: str) -> int | None:
+    """Tableau dont on choisit une ligne (liste de boutons sur téléphone). Renvoie son rang."""
+    if sur_telephone():
+        choix = st.session_state.get(cle)
+        for i, ligne in enumerate(lignes):
+            titre, *reste = [str(v) for v in ligne.values()]
+            if st.button(f"**{titre}**  \n" + " · ".join(reste[:3]), key=f"{cle}_{i}", width="stretch",
+                         type="primary" if choix == i else "secondary"):
+                st.session_state[cle] = None if choix == i else i
+                st.rerun()
+            if choix == i:
+                return i  # la fiche s'affiche sous la ligne choisie ; un second appui rouvre la liste
+        return None
+    selection = st.dataframe(lignes, hide_index=True, on_select="rerun", selection_mode="single-row", key=cle,
+                             width="stretch", height=min(38 + 35 * len(lignes), hauteur))
+    rangs = [r for r in selection.selection.rows if r < len(lignes)]
+    if not rangs:
+        st.caption(aide)
+    return rangs[0] if rangs else None
 
 
 def filtre_categorie(cle: str, conteneur=st):
@@ -200,7 +245,7 @@ def fiche_poste(p: dict, nb_candidats: int):
             dialogue_modifier_poste(p)
         if actions[1].button("Voir les candidats", key=f"vc{p['id']}", icon=":material/group:"):
             st.session_state["poste_choisi"] = p["id"]
-            st.switch_page(PAGES["candidats"])
+            st.switch_page(PAGES["candidats"], query_params=adresse())
         bouton_supprimer("Supprimer", f"sp{p['id']}", lambda: base.supprimer("postes", p["id"]), actions[2])
 
 
@@ -224,14 +269,10 @@ def page_postes():
                                                             for n, e in p["competences"].items()),
                    "Expérience min.": f"{p['experience_min']:g} an(s)", "Études": f"Bac+{p['niveau_etudes']}",
                    "Candidats": nombres[p["id"]]} for p in postes]
-        selection = st.dataframe(lignes, hide_index=True, on_select="rerun", selection_mode="single-row",
-                                 key=f"tab_postes_{categorie}_{recherche}", width="stretch",
-                                 height=min(38 + 35 * len(lignes), 320))
-        rangs = [r for r in selection.selection.rows if r < len(postes)]
-        if rangs:
-            fiche_poste(postes[rangs[0]], nombres[postes[rangs[0]]["id"]])
-        else:
-            st.caption("Cliquez sur une ligne (case à gauche) pour voir le détail, modifier ou supprimer le poste.")
+        rang = choisir_ligne(lignes, f"tab_postes_{categorie}_{recherche}", 320,
+                             "Cliquez sur une ligne (case à gauche) pour voir le détail, modifier ou supprimer.")
+        if rang is not None:
+            fiche_poste(postes[rang], nombres[postes[rang]["id"]])
 
     with st.expander("Données de démonstration"):
         st.caption("Le scénario pédagogique est écrit pour provoquer des désaccords. "
@@ -343,6 +384,11 @@ def dialogue_cv(poste):
     cache = st.session_state.get("lecture_cv")
     if not cache or cache[0] != (poste["id"], source):  # une seule lecture par fichier
         try:
+            if avec_ia:
+                st.session_state["lectures_ia"] = st.session_state.get("lectures_ia", 0) + 1
+                if st.session_state["lectures_ia"] > LECTURES_IA_MAX:
+                    avec_ia = False
+                    st.info("Limite de lectures par IA atteinte pour cette visite : lecture par règles.")
             with st.spinner("Lecture du CV…"):
                 cache = ((poste["id"], source), lecture_cv.lire_cv(contenu, poste, avec_ia))
         except lecture_cv.CvIllisible as erreur:
@@ -354,14 +400,15 @@ def dialogue_cv(poste):
     if lu["remarques"]:
         st.warning("**À vérifier**\n" + "\n".join(f"- {r}" for r in lu["remarques"]))
     donnees = lu["donnees"]
-    if lu["estimations"]:
-        niveaux = ", ".join(f"{c} {n}/5" for c, n in lu["estimations"].items())
-        if st.toggle(f"Remplir avec des niveaux estimés : {niveaux}", key=f"{source}estimer",
-                     help="Estimation d'après l'usage dans le CV (3 : projet ou expérience ; 2 : simple mention). "
-                          "Le CV ne donne pas ces niveaux : corrigez-les."):
-            donnees, source = lecture_cv.appliquer_estimations(lu), f"{source}est_"
+    estimes = lecture_cv.estimations_applicables(lu, poste)
+    if estimes:
+        niveaux = ", ".join(f"{c} {n}/5" for c, n in estimes.items())
+        if st.toggle(f"Niveaux estimés, à confirmer : {niveaux}", value=True, key=f"{source}estimer",
+                     help="Le CV cite ces compétences sans niveau. Estimation : 3 si elle sert dans un projet ou un "
+                          "emploi, 2 si elle est seulement citée. Désactivez pour laisser « non renseigné »."):
+            donnees, source = lecture_cv.appliquer_estimations(lu, poste), f"{source}est_"
     with st.expander("D'où vient chaque valeur ?"):
-        st.table([{"Champ": c, "Extrait du CV": t} for c, t in lu["preuves"].items()])
+        tableau([{"Champ": c, "Extrait du CV": t} for c, t in lu["preuves"].items()])
     formulaire_candidat(poste, prerempli={"nom": lu["nom"], **donnees}, source=source)
 
 
@@ -393,9 +440,8 @@ def dialogue_import(poste):
         st.error(f"Fichier illisible : {erreur}")
         return
     valides = [l for l in lignes if not l["erreurs"]]
-    st.dataframe([{"Ligne": l["ligne"], "Nom": l["nom"] or "—",
-                   "Statut": "Prêt" if not l["erreurs"] else "Erreur : " + " ; ".join(l["erreurs"])} for l in lignes],
-                 hide_index=True, width="stretch")
+    tableau([{"Ligne": l["ligne"], "Nom": l["nom"] or "—",
+                   "Statut": "Prêt" if not l["erreurs"] else "Erreur : " + " ; ".join(l["erreurs"])} for l in lignes])
     st.caption(f"{len(valides)} ligne(s) valide(s) sur {len(lignes)}. Les lignes en erreur ne seront pas importées.")
     if st.button(f"Importer {len(valides)} candidat(s)", type="primary", disabled=not valides):
         for l in valides:
@@ -464,15 +510,14 @@ def page_candidats():
     poste = haut[1].selectbox("Poste", options, key="poste_candidats", format_func=lambda p: (
         "Tous les postes" if p is None else f"{p['titre']} (n° {p['id']})"))
     recherche = haut[2].text_input("Rechercher", placeholder="Nom", key="rech_candidats")
-    depuis_cv, nouveau, importer, _ = st.columns([2, 2, 2, 3])
+    boutons = st.container(horizontal=True)  # les boutons passent à la ligne au lieu d'être coupés
     aide = None if poste else "Choisissez d'abord un poste."
-    if depuis_cv.button("Depuis un CV (PDF)", type="primary", icon=":material/description:", width="stretch",
+    if boutons.button("Depuis un CV (PDF)", type="primary", icon=":material/description:",
                         disabled=poste is None, help=aide or "Préremplir le formulaire à partir d'un CV"):
         dialogue_cv(poste)
-    if nouveau.button("Saisie manuelle", icon=":material/person_add:", width="stretch",
-                      disabled=poste is None, help=aide):
+    if boutons.button("Saisie manuelle", icon=":material/person_add:", disabled=poste is None, help=aide):
         dialogue_nouveau_candidat(poste)
-    if importer.button("Fichier CSV / Excel", icon=":material/upload_file:", width="stretch", disabled=poste is None,
+    if boutons.button("Fichier CSV / Excel", icon=":material/upload_file:", disabled=poste is None,
                        help=aide or "Importer des candidats depuis un fichier CSV ou Excel"):
         dialogue_import(poste)
 
@@ -496,14 +541,10 @@ def page_candidats():
                 "Infos manquantes": nb_inconnues(c, p),
             })
             lignes.append(ligne)
-        selection = st.dataframe(lignes, hide_index=True, on_select="rerun", selection_mode="single-row",
-                                 key=f"tab_cand_{categorie}_{poste and poste['id']}_{recherche}", width="stretch",
-                                 height=min(38 + 35 * len(lignes), 360))
-        rangs = [r for r in selection.selection.rows if r < len(elements)]
-        if rangs:
-            fiche_candidat(*elements[rangs[0]])
-        else:
-            st.caption("Cliquez sur une ligne pour voir le profil, le modifier ou le supprimer.")
+        rang = choisir_ligne(lignes, f"tab_cand_{categorie}_{poste and poste['id']}_{recherche}", 360,
+                             "Cliquez sur une ligne pour voir le profil, le modifier ou le supprimer.")
+        if rang is not None:
+            fiche_candidat(*elements[rang])
 
     if poste:
         with st.expander("Ajouter des candidats aléatoires"):
@@ -527,7 +568,8 @@ def lancer_en_direct(poste: dict, identifiants: list, noms: dict) -> int | None:
     commande = [sys.executable, str(RACINE / "lancer_session.py"), str(poste["id"]), *identifiants]
     processus = subprocess.Popen(commande, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                  encoding="utf-8", errors="replace", cwd=RACINE,
-                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                                 env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                                      "BASE_RECRUTEMENT": str(base.chemin_base())})
     depasse = threading.Event()
 
     def arreter():
@@ -596,7 +638,8 @@ def page_evaluation():
         st.session_state["vient_de_finir"] = True
     if st.session_state.pop("vient_de_finir", False):
         st.success(f"Session n° {st.session_state['derniere']} terminée.")
-        st.page_link(PAGES["resultats"], label="Voir les résultats", icon=":material/arrow_forward:")
+        st.page_link(PAGES["resultats"], label="Voir les résultats", icon=":material/arrow_forward:",
+                     query_params=adresse())
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +696,7 @@ def en_bref(s, methode, final, votes, noms, poids, exclus) -> list:
 
 
 def onglet_classement(s, final, votes, noms, poids, exclus):
-    st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}",
+    tableau([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}",
                "Statut": statut(c, exclus, s["consensus"])}
               for i, (c, sc) in enumerate(final, 1)])
     if s["consensus"]:
@@ -671,7 +714,7 @@ def onglet_classement(s, final, votes, noms, poids, exclus):
                            data=json.dumps({**s, "decisions": base.decisions(s["id"])}, ensure_ascii=False, indent=2),
                            file_name=f"session_{s['id']}.json", mime="application/json")
     with st.expander("Comparer les méthodes, avec et sans négociation"):
-        st.table([{"Méthode": libelle,
+        tableau([{"Méthode": libelle,
                    "Sans négociation": noms[classer(m, s["initiales"], poids, exclus)[0][0]],
                    "Avec négociation": noms[classer(m, votes, poids, exclus, s["consensus"])[0][0]]}
                   for m, (libelle, _) in METHODES.items()])
@@ -684,14 +727,14 @@ def texte_reserves(reserves, noms) -> str:
 def onglet_negociation(s, noms):
     st.caption("Gravité des réserves, de la plus faible à la plus forte : mineure, majeure, bloquante.")
     with st.expander("Étape 0 · Évaluations indépendantes (avant tout échange)"):
-        st.table([{"Candidat": noms[c], **{court(a): f"{s['initiales'][a][c]:g}" for a in AGENTS}} for c in noms])
+        tableau([{"Candidat": noms[c], **{court(a): f"{s['initiales'][a][c]:g}" for a in AGENTS}} for c in noms])
 
     for r in resume_tours(s["journal"]):
         with st.container(border=True):
             if r["cloture"]:
                 st.markdown("#### Clôture et vote")
                 st.caption("Chaque agent publie ses dernières réserves puis vote avec la note de son domaine.")
-                st.table([{"Agent": court(a),
+                tableau([{"Agent": court(a),
                            "Bulletin (du meilleur au moins bon)": " > ".join(
                                f"{noms[c]} ({v:g})" for c, v in sorted(b.get("votes", b["opinions"]).items(),
                                                                        key=lambda x: -x[1])),
@@ -718,7 +761,7 @@ def onglet_negociation(s, noms):
                         "Refuse": ", ".join(noms[c] for c, ok in position["avis"].items() if not ok) or "—",
                         "Contre-proposition": noms[contre] if contre and not position["avis"].get(contre) else "—",
                     })
-                st.table(lignes)
+                tableau(lignes)
             with st.expander("Messages complets"):
                 for m in journal_ordonne([m for m in s["journal"] if m["tour"] == r["tour"]]):
                     with st.chat_message(nom_agent(m["auteur"]), avatar=ICONES[m["auteur"]]):
@@ -734,7 +777,10 @@ def onglet_explication(s, gagnant, votes, noms, poids, exclus):
                "Score pondéré": ponderes[c]} for c, _ in classer("pondere", votes, poids, exclus)]
     barre = {t: st.column_config.ProgressColumn(t, min_value=0, max_value=100, format="%.0f")
              for t in [*colonnes, "Score pondéré"]}
-    st.dataframe(lignes, hide_index=True, width="stretch", column_config=barre)
+    if sur_telephone():
+        tableau([{**l, **{t: f"{l[t]:.0f}/100" for t in barre}} for l in lignes])
+    else:
+        st.dataframe(lignes, hide_index=True, width="stretch", column_config=barre)
 
     st.markdown("#### Analyser un candidat")
     autres = [c for c in noms if c != gagnant] or list(noms)
@@ -767,9 +813,9 @@ def onglet_explication(s, gagnant, votes, noms, poids, exclus):
         st.caption("Les arguments font évoluer les opinions pendant la négociation ; ils ne changent pas les "
                    "votes, pour qu'un même défaut ne soit pas compté plusieurs fois.")
         avant, apres = vote_pondere(s["initiales"], poids), vote_pondere(s["finales"], poids)
-        st.table([{"Candidat": noms[c], "Agent": court(a), "Réserve": t, "Gravité": g}
+        tableau([{"Candidat": noms[c], "Agent": court(a), "Réserve": t, "Gravité": g}
                   for c, a, t, g in arguments_entendus(s["journal"])] or [{"Candidat": "—"}])
-        st.table([{"Candidat": noms[c], "Opinion moyenne avant": f"{avant[c]:g}",
+        tableau([{"Candidat": noms[c], "Opinion moyenne avant": f"{avant[c]:g}",
                    "Après arguments": f"{apres[c]:g}"} for c in noms])
 
 
@@ -838,7 +884,7 @@ def onglet_avis(s, noms):
         ecarts.append({"Candidat": nom, "Écart": f"{ecart:.0f}",
                        "Niveau": "Fort" if ecart >= 30 else "Modéré" if ecart >= 15 else "Faible",
                        "Plus favorable": court(haut), "Plus critique": court(bas)})
-    st.table(sorted(ecarts, key=lambda e: -float(e["Écart"])))
+    tableau(sorted(ecarts, key=lambda e: -float(e["Écart"])))
     st.markdown("#### Justifications")
     candidat = st.selectbox("Candidat", list(noms), format_func=noms.get, key=f"just{s['id']}")
     for a in AGENTS:
@@ -858,7 +904,7 @@ def onglet_decision(s, methode, gagnant, noms, exclus):
             st.write(f"Motif : {d['motif']}")
         if len(historique) > 1:
             with st.expander(f"Historique ({len(historique)} décisions)"):
-                st.table([{"Date": h["date"], "Candidat": noms[h["candidat"]] if h["candidat"] else "aucun",
+                tableau([{"Date": h["date"], "Candidat": noms[h["candidat"]] if h["candidat"] else "aucun",
                            "Méthode": METHODES[h["methode"]][0], "Motif": h["motif"]} for h in historique])
     else:
         st.info("Aucune décision enregistrée pour cette session.")
@@ -951,7 +997,7 @@ def page_resultats():
         else:
             st.info(f"Avec ces priorités, le vote seul donnerait **{noms[premier]}** "
                     f"au lieu de {noms[gagnant]}.")
-        st.table([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}", "Statut": statut(c, exclus, s["consensus"])}
+        tableau([{"Rang": i, "Candidat": noms[c], "Score": f"{sc:g}", "Statut": statut(c, exclus, s["consensus"])}
                   for i, (c, sc) in enumerate(essais, 1)])
     with onglets[6]:
         onglet_decision(s, methode, gagnant, noms, exclus)
@@ -968,6 +1014,20 @@ try:  # réglages de l'IA : « Secrets » de l'hébergeur ou .streamlit/secrets.
             os.environ[cle] = str(st.secrets[cle])
 except FileNotFoundError:
     pass  # aucun secret : lecture par règles
+# En ligne, chaque visiteur a ses propres données ; l'adresse permet de les retrouver
+if "espace" not in st.session_state:
+    demande = st.query_params.get("espace")
+    st.session_state["espace"] = (None if not espaces.heberge(st.context.url) else
+                                  demande if espaces.valide(demande) else espaces.nouvel_identifiant())
+    espaces.nettoyer()
+
+
+def base_du_visiteur():
+    espace = st.session_state.get("espace")
+    return espaces.chemin(espace) if espace else None
+
+
+base.base_du_visiteur = base_du_visiteur
 if base.meta("demo_initiale") is None:  # premier lancement : de quoi tester tout de suite
     if not base.postes():
         demonstration.charger_tout(graine=2034)
@@ -979,17 +1039,18 @@ PAGES.update({
     "evaluation": st.Page(page_evaluation, title="Évaluation", icon=":material/smart_toy:", url_path="evaluation"),
     "resultats": st.Page(page_resultats, title="Résultats", icon=":material/insights:", url_path="resultats"),
 })
-accueil = st.Page(lambda: st.switch_page(PAGES["postes"]), title="Accueil", default=True, visibility="hidden",
-                  url_path="accueil")  # « / » mène à /postes, qui reste ainsi un lien valable
-navigation = st.navigation({
-    "": [accueil],
-    "1 · Préparer": [PAGES["postes"], PAGES["candidats"]],
-    "2 · Décider": [PAGES["evaluation"], PAGES["resultats"]],
-})
+accueil = st.Page(lambda: st.switch_page(PAGES["postes"], query_params=adresse()), title="Accueil", default=True,
+                  visibility="hidden", url_path="accueil")  # « / » mène à /postes, qui reste ainsi un lien valable
+navigation = st.navigation([accueil, *PAGES.values()], position="hidden")
 if "message" in st.session_state:
     st.toast(st.session_state.pop("message"), icon=":material/check:")
 navigation.run()
 with st.sidebar:
+    for titre, noms_pages in (("1 · Préparer", ("postes", "candidats")), ("2 · Décider", ("evaluation", "resultats"))):
+        st.caption(titre)
+        for nom_page in noms_pages:
+            st.page_link(PAGES[nom_page], query_params=adresse(), width="stretch")
+    st.divider()
     st.markdown("### Décision collective")
     st.caption("Système multi-agents d'aide au recrutement")
     tous_postes = base.postes()
@@ -997,4 +1058,9 @@ with st.sidebar:
     c1.metric("Postes", len(tous_postes))
     c2.metric("Candidats", sum(len(base.candidats(p["id"])) for p in tous_postes))
     c3.metric("Sessions", len(base.sessions()))
+    if st.session_state["espace"]:
+        st.caption("Vos données sont séparées de celles des autres visiteurs. Gardez l'adresse de cette page "
+                   "pour les retrouver.")
     st.caption("Outil d'aide à la décision. Utilisez des données fictives.")
+if navigation != accueil and adresse() and "espace" not in st.query_params:  # arrivée directe sur une page
+    st.query_params["espace"] = st.session_state["espace"]

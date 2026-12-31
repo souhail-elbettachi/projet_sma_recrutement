@@ -1,14 +1,16 @@
 """Tests de la lecture des CV (tous les CV sont fictifs)."""
 
+import io
 import json
 import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
+from reportlab.pdfgen import canvas
 
 from cv_fictifs import DATE, PROFILS, pdf
-from mesurer_cv import comparer, mesurer
+from mesurer_cv import comparer, controler, mesurer
 from recrutement import base, demonstration
 from recrutement.lecture_cv import (CvIllisible, IaIndisponible, annees_experience, appliquer_estimations,
                                     classer_lignes, controler_ia, lire_cv, lire_par_regles, niveau_annonce)
@@ -24,13 +26,23 @@ def base_temporaire(tmp_path, monkeypatch):
         monkeypatch.delenv(cle, raising=False)
 
 
+def page_blanche() -> bytes:
+    sortie = io.BytesIO()
+    page = canvas.Canvas(sortie)
+    page.showPage()
+    page.save()
+    return sortie.getvalue()
+
+
 # --- Lecture par règles ---------------------------------------------------------
 
 def test_fiabilite_par_regles():
     bilan = mesurer()
     taux = {m: justes / total for m, (justes, total) in bilan.items()}
     assert min(taux[m] for m in ("simple", "deux colonnes", "dates à droite")) >= 0.95
-    assert taux["anglais"] >= 0.9
+    assert taux["anglais"] >= 0.9 and taux["scanné"] >= 0.85
+    justes, total = controler()
+    assert justes >= 0.9 * total
 
 
 def test_diplome_en_cours_non_compte_comme_obtenu():
@@ -39,10 +51,12 @@ def test_diplome_en_cours_non_compte_comme_obtenu():
     assert any("en cours (Bac+5)" in r for r in lu["remarques"])
 
 
-def test_niveaux_estimes_seulement_a_la_demande():
+def test_niveaux_estimes_sans_jamais_ecarter():
     lu = lire_cv(pdf(YASSINE, "simple"), POSTE, aujourd_hui=DATE)
     assert set(lu["donnees"]["competences"].values()) == {None}
-    assert appliquer_estimations(lu)["competences"] == {"Python": 3, "SQL": 2, "Git": 3, "Docker": 3}
+    assert appliquer_estimations(lu, POSTE)["competences"] == {"Python": 3, "SQL": 2, "Git": 3, "Docker": 3}
+    exigeant = {**POSTE, "competences": {**POSTE["competences"], "SQL": {"niveau": 4, "obligatoire": True}}}
+    assert appliquer_estimations(lu, exigeant)["competences"]["SQL"] is None  # 2 pour 4 aurait donné un veto
 
 
 @pytest.mark.parametrize("ligne, attendu", [
@@ -57,14 +71,13 @@ def test_niveau_annonce(ligne, attendu):
     (["Expérience", "A 2020 - 2022", "B 2021 - 2023"], 3.0),  # chevauchement compté une fois
     (["Expérience", "A janvier 2025 – présent"], 1.0),
     (["Projets et expériences", "A depuis 2023"], 3.0),
-    (["Work experience", "A 1er juillet 2023 - 31 août 2023"], None),  # voir l'assertion suivante
+    (["Work experience", "A 1er juillet 2023 - 31 août 2023"], 0.2),
+    (["Expérience", "Stage de 3 mois, 2023"], 0.2),
     (["5 ans d'expérience en développement"], 5.0),
     (["Expérience", "A 2023"], None),
     (["Formation", "Licence 2015 - 2018"], None)])
 def test_annees_experience(lignes, attendu):
     annees, _, incompletes = annees_experience(classer_lignes("\n".join(lignes)), date(2025, 12, 31))
-    if "juillet" in lignes[-1]:
-        attendu = 0.0  # deux mois, arrondis à la demi-année
     assert annees == attendu
     assert bool(incompletes) == (lignes[-1] == "A 2023")
 
@@ -79,11 +92,18 @@ def test_rien_n_est_invente():
     assert set(d["entretien"].values()) == {None}
 
 
-def test_pdf_illisible_ou_scanne_sans_ia():
+def test_pdf_illisible():
     with pytest.raises(CvIllisible, match="pas un PDF"):
         lire_cv(b"pas un pdf", POSTE)
-    with pytest.raises(CvIllisible, match="scanné"):
-        lire_cv(pdf(NORA, "scanné"), POSTE)
+    with pytest.raises(CvIllisible, match="aucun texte"):
+        lire_cv(page_blanche(), POSTE)
+
+
+def test_cv_scanne_lu_par_ocr_sans_ia():
+    lu = lire_cv(pdf(NORA, "scanné"), POSTE, aujourd_hui=DATE)
+    justes = [juste for juste, _, _ in comparer(lu, NORA["reponses"]).values()]
+    assert lu["lecteur"] == "règles et OCR" and "OCR" in lu["remarques"][0]
+    assert sum(justes) >= 0.8 * len(justes)
 
 
 # --- Lecture par IA (faux serveur) ------------------------------------------------

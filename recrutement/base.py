@@ -31,8 +31,13 @@ CHAMPS_CANDIDAT = {
 }
 
 
+# Fonction qui donne la base du visiteur courant (voir recrutement/espaces.py), ou None.
+base_du_visiteur = None
+
+
 def chemin_base() -> Path:
-    return Path(os.environ.get("BASE_RECRUTEMENT", Path(__file__).parent.parent / "recrutement.db"))
+    chemin = base_du_visiteur() if base_du_visiteur else None
+    return chemin or Path(os.environ.get("BASE_RECRUTEMENT", Path(__file__).parent.parent / "recrutement.db"))
 
 
 @contextmanager

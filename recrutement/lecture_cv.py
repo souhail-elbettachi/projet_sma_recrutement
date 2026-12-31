@@ -1,7 +1,7 @@
 """Lecture d'un CV en PDF : propose des valeurs pour le formulaire du candidat.
 
 Deux lecteurs :
-  - par règles (toujours disponible, rien ne quitte la machine) ;
+  - par règles (toujours disponible, rien ne quitte la machine ; les CV scannés passent par l'OCR Tesseract) ;
   - par IA (Gemini, ou toute API compatible OpenAI dont Ollama), si IA_URL et IA_MODELE sont définis.
     L'IA reçoit le texte et l'image des pages : elle lit donc aussi les CV scannés.
 
@@ -22,6 +22,7 @@ from datetime import date
 from urllib.parse import urlparse
 
 import pdfplumber
+import pytesseract
 import requests
 
 from .catalogue import suggestions
@@ -29,13 +30,14 @@ from .evaluation import QUALITES, correspond
 from .validation import valider_candidat
 
 PAGES_MAX = 10
-PAGES_IMAGE = 4       # pages envoyées en image à l'IA
+PAGES_IMAGE = 4       # pages envoyées en image à l'IA, ou lues par OCR
+OCR_DPI = 300
 TEXTE_MAX = 20000     # caractères transmis au lecteur
 TEXTE_MIN = 40        # en dessous, le PDF est considéré comme scanné
 
 
 class CvIllisible(ValueError):
-    """PDF endommagé, ou scanné alors qu'aucune IA n'est disponible."""
+    """PDF endommagé, ou scanné alors que ni l'IA ni l'OCR ne peuvent le lire."""
 
 
 class IaIndisponible(RuntimeError):
@@ -56,7 +58,7 @@ def simple(texte: str) -> str:
 SECTIONS = [  # l'ordre compte : « Projets et expériences » est une rubrique d'expérience
     ("experience", r"\bexperiences?\b|\bparcours professionnel\b|^stages?\b|\bemployment\b|\bwork history\b"),
     ("formation", r"^(?:formations?|education|etudes|diplomes?|cursus|parcours academique|academic)\b"),
-    ("certifications", r"^certifi"),
+    ("certifications", r"^certificat(?:ions?|s|es)?\b"),
     ("projets", r"^(?:projets?|projects?|realisations?)\b"),
     ("competences", r"^(?:competences?|skills|technical skills|outils|technologies|savoir-faire|hard skills)\b"),
     ("resume", r"^(?:profil|profile|a propos|about|resume|summary|objectif|presentation)\b"),
@@ -68,7 +70,7 @@ SECTIONS = [  # l'ordre compte : « Projets et expériences » est une rubrique 
 def rubrique(ligne: str) -> str | None:
     """Nom de la rubrique si la ligne en est le titre."""
     titre = re.sub(r"[^a-z' -]", " ", simple(ligne))
-    titre = re.sub(r"\s+", " ", titre).strip()
+    titre = re.sub(r"^(?:mes|mon|ma|my) ", "", re.sub(r"\s+", " ", titre).strip())
     if not titre or len(titre.split()) > 5 or re.search(r"\d|[,;|@]", ligne) or ligne.strip().endswith("."):
         return None
     return next((nom for nom, motif in SECTIONS if re.search(motif, titre)), None)
@@ -104,10 +106,9 @@ def _gouttiere(lignes: list, largeur: float) -> float | None:
     return meilleur[1] if meilleur else None
 
 
-def _texte_page(page) -> str:
-    mots = page.extract_words(x_tolerance=1.5)
+def _texte_page(mots: list, largeur: float) -> str:
     lignes = _lignes(mots)
-    x = _gouttiere(lignes, page.width) if len(lignes) >= 6 else None
+    x = _gouttiere(lignes, largeur) if len(lignes) >= 6 else None
     if x is None:
         return _texte(mots)
     blocs, gauche, droite = [], [], []
@@ -126,7 +127,7 @@ def ouvrir_pdf(contenu: bytes, avec_images: bool = False) -> tuple:
     """(texte, images JPEG en base64). Le texte est vide pour un CV scanné."""
     try:
         with pdfplumber.open(io.BytesIO(contenu)) as pdf:
-            texte = "\n".join(_texte_page(page) for page in pdf.pages[:PAGES_MAX])
+            texte = "\n".join(_texte_page(page.extract_words(x_tolerance=1.5), page.width) for page in pdf.pages[:PAGES_MAX])
             images = []
             for page in pdf.pages[:PAGES_IMAGE] if avec_images else []:
                 resolution = min(130, 1600 * 72 / max(page.width, page.height))
@@ -136,6 +137,38 @@ def ouvrir_pdf(contenu: bytes, avec_images: bool = False) -> tuple:
     except Exception as erreur:
         raise CvIllisible("ce fichier n'est pas un PDF lisible") from erreur
     return (texte[:TEXTE_MAX] if len(texte.strip()) >= TEXTE_MIN else ""), images
+
+
+def texte_ocr(contenu: bytes) -> str:
+    """Texte d'un CV scanné, lu par Tesseract (français et anglais), dans l'ordre de lecture."""
+    try:
+        langues = "+".join(l for l in ("fra", "eng") if l in pytesseract.get_languages()) or "eng"
+        pages = []
+        with pdfplumber.open(io.BytesIO(contenu)) as pdf:
+            for page in pdf.pages[:PAGES_IMAGE]:
+                resolution = min(OCR_DPI, 4000 * 72 / max(page.width, page.height))
+                image = page.to_image(resolution=resolution).original.convert("L")
+                d = pytesseract.image_to_data(image, lang=langues, timeout=40, output_type=pytesseract.Output.DICT)
+                echelle, hauts, mots = 72 / resolution, {}, []
+                for i, texte in enumerate(d["text"]):
+                    if not texte.strip() or float(d["conf"][i]) < 30:
+                        continue
+                    ligne = (d["block_num"][i], d["par_num"][i], d["line_num"][i])
+                    hauts[ligne] = min(hauts.get(ligne, d["top"][i]), d["top"][i])
+                    mots.append({"text": texte, "x0": d["left"][i] * echelle, "ligne": ligne,
+                                 "x1": (d["left"][i] + d["width"][i]) * echelle})
+                for mot in mots:  # tous les mots d'une ligne ont la même hauteur
+                    mot["top"] = hauts[mot["ligne"]] * echelle
+                pages.append(_texte_page(mots, page.width))
+    except pytesseract.TesseractNotFoundError as erreur:
+        raise CvIllisible("ce CV est scanné et l'OCR Tesseract n'est pas installé : activez l'IA ou saisissez "
+                          "le profil à la main") from erreur
+    except (pytesseract.TesseractError, RuntimeError) as erreur:
+        raise CvIllisible("ce CV scanné n'a pas pu être lu par OCR") from erreur
+    texte = "\n".join(pages)[:TEXTE_MAX]
+    if len(texte.strip()) < TEXTE_MIN:
+        raise CvIllisible("aucun texte reconnu dans ce CV scanné : utilisez un fichier plus net")
+    return texte
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +183,7 @@ def duree(periodes: list) -> float | None:
             total, courant = total + fin - debut, fin
         elif fin > courant:
             total, courant = total + fin - courant, fin
-    return min(60.0, round(total / 12 * 2) / 2) if total else None
+    return min(60.0, round(total / 12, 1)) if total else None
 
 
 def choisir_diplome(diplomes: list) -> tuple:
@@ -164,8 +197,8 @@ def choisir_diplome(diplomes: list) -> tuple:
     return retenu, en_cours
 
 
-# Niveau suggéré quand le CV cite une compétence sans niveau. Ce n'est pas une information du CV :
-# la suggestion n'est appliquée que si le recruteur le demande.
+# Niveau estimé quand le CV cite une compétence sans niveau. Ce n'est pas une information du CV :
+# l'interface le signale et le recruteur le confirme.
 USAGES = {"liste": (2, "citée sans contexte"), "projet": (3, "utilisée dans un projet"),
           "experience": (3, "utilisée en poste ou en stage")}
 
@@ -190,9 +223,17 @@ def _remarque_diplome(en_cours: dict | None, remarques: list) -> None:
                          f"« {en_cours['extrait']} ».")
 
 
-def appliquer_estimations(lu: dict) -> dict:
-    """Données complétées par les niveaux suggérés (à la demande du recruteur)."""
-    return {**lu["donnees"], "competences": {c: lu["estimations"].get(c) if v is None else v
+def estimations_applicables(lu: dict, poste: dict) -> dict:
+    """Niveaux estimés que l'on peut préremplir. Une simple estimation ne doit jamais écarter un candidat :
+    pour une compétence obligatoire, un niveau qui déclencherait un veto reste « non renseigné »."""
+    return {c: n for c, n in lu["estimations"].items()
+            if not (poste["competences"][c]["obligatoire"] and poste["competences"][c]["niveau"] - n >= 2)}
+
+
+def appliquer_estimations(lu: dict, poste: dict) -> dict:
+    """Données complétées par les niveaux estimés."""
+    estimes = estimations_applicables(lu, poste)
+    return {**lu["donnees"], "competences": {c: estimes.get(c) if v is None else v
                                              for c, v in lu["donnees"]["competences"].items()}}
 
 
@@ -211,7 +252,13 @@ EN_COURS = r"\ben cours\b|\bpresent\b|aujourd'?hui|\bactuel|\betudiante?\b|\bcur
 DOMAINES_ANGLAIS = {"computer science": "Informatique", "software engineering": "Génie logiciel",
                     "statistics": "Statistiques", "mathematics": "Mathématiques", "accounting": "Comptabilité",
                     "economics": "Économie", "human resources": "Ressources humaines",
-                    "civil engineering": "Génie civil", "artificial intelligence": "Intelligence artificielle"}
+                    "civil engineering": "Génie civil", "artificial intelligence": "Intelligence artificielle",
+                    "biology": "Biologie", "physics": "Physique", "law": "Droit", "psychology": "Psychologie",
+                    "communication": "Communication", "networks": "Réseaux"}
+THEMES_ANGLAIS = {"données": ["data"], "sécurité": ["security"], "automatisation": ["automation"],
+                  "recrutement": ["recruitment", "hiring"], "campagnes": ["campaigns"], "contenu": ["content"],
+                  "réseaux sociaux": ["social media"], "intelligence artificielle": ["artificial intelligence"],
+                  "qualité": ["quality"], "énergie": ["energy"], "fiscalité": ["tax"], "bâtiment": ["building"]}
 MOTS_NIVEAU = {"notions": 1, "debutant": 1, "debutante": 1, "beginner": 1, "bases": 2, "elementaire": 2, "basic": 2,
                "intermediaire": 3, "intermediate": 3, "bon niveau": 3, "bonne maitrise": 4, "avance": 4,
                "avancee": 4, "advanced": 4, "confirme": 4, "maitrise": 4, "proficient": 4, "expert": 5, "expertise": 5}
@@ -257,12 +304,31 @@ def periodes_de(ligne: str, aujourd_hui: date) -> list:
     return periodes
 
 
+def _recoller(texte: str) -> list:
+    """Lignes non vides ; une phrase coupée par la mise en page redevient une seule ligne."""
+    resultat, precedente = [], ""  # precedente : dernière ligne du PDF, avant recollage
+    for ligne in texte.splitlines():
+        ligne = ligne.strip()
+        longue = len(precedente) >= 45 and not re.search(r"[.:;!?]$|(?:19|20)\d{2}$", precedente)
+        if ligne and longue and rubrique(ligne) is None and (ligne[0].islower() or precedente[-1] in ",-/&("):
+            colle = resultat[-1][-1] == "-" and resultat[-1][-2:-1].isalpha()  # « scikit- » + « learn »
+            resultat[-1] += ligne if colle else " " + ligne
+        elif ligne:
+            resultat.append(ligne)
+        precedente = ligne
+    return resultat
+
+
+def duree_annoncee(ligne: str) -> int | None:
+    """Mois écrits en toutes lettres : « stage de 3 mois (2023) », « 6 months »."""
+    m = re.search(r"\b(\d{1,2})\s*(?:mois|months?)\b", simple(ligne))
+    return int(m[1]) if m and 1 <= int(m[1]) <= 60 else None
+
+
 def classer_lignes(texte: str) -> list:
     """[(rubrique, ligne)] ; « entete » avant le premier titre."""
     courante, resultat = "entete", []
-    for ligne in texte.splitlines():
-        if not ligne.strip():
-            continue
+    for ligne in _recoller(texte):
         titre = rubrique(ligne)
         if titre:
             courante = titre
@@ -287,15 +353,21 @@ def annees_experience(lignes: list, aujourd_hui: date | None = None) -> tuple:
         if trouvees:
             periodes += trouvees
             extraits.append(ligne)
-        elif re.search(r"\b(?:19|20)\d{2}\b", ligne):
-            incompletes.append(ligne)
+        elif annee := re.search(r"\b(?:19|20)\d{2}\b", ligne):
+            mois = duree_annoncee(ligne)
+            if mois:  # « Stage de 3 mois, 2023 » : durée connue, position dans l'année sans importance
+                periodes.append((int(annee[0]) * 12, int(annee[0]) * 12 + mois))
+                extraits.append(ligne)
+            else:
+                incompletes.append(ligne)
     return duree(periodes), " | ".join(dict.fromkeys(extraits)) or None, incompletes
 
 
 def _nom(lignes: list) -> str | None:
     """Dans l'en-tête : 2 à 5 mots commençant par une majuscule, sans chiffre ni nom de métier."""
     for ligne in lignes[:8]:
-        mots = ligne.strip().split()
+        ligne = re.split(r"\s+[-–—|•]\s+|\s*[|•,]\s*", ligne.strip())[0]  # « Nom - Métier » sur une ligne
+        mots = ligne.split()
         if (2 <= len(mots) <= 5 and all(re.fullmatch(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*\.?", m) for m in mots)
                 and all(m[0].isupper() or m.lower() in ("el", "al", "ben", "de", "d'arc") or "'" in m for m in mots)
                 and not METIERS & set(re.findall(r"[a-z]+", simple(ligne))) and not rubrique(ligne)):
@@ -387,7 +459,7 @@ def lire_par_regles(texte: str, poste: dict, aujourd_hui: date | None = None) ->
     if annees is not None:
         donnees["annees_experience"], preuves["Années d'expérience"] = annees, extrait
     for ligne in incompletes[:3]:
-        remarques.append(f"Date incomplète, non comptée dans l'expérience : « {ligne} ».")
+        remarques.append(f"Durée inconnue, à ajouter aux années d'expérience : « {ligne} ».")
 
     diplome, en_cours = choisir_diplome(_diplomes(lignes, aujourd_hui))
     if diplome:
@@ -401,7 +473,8 @@ def lire_par_regles(texte: str, poste: dict, aujourd_hui: date | None = None) ->
     ordre_themes = sorted(lignes, key=lambda x: ["projets", "experience"].index(x[0])
                           if x[0] in ("projets", "experience") else 2)
     for t in poste["themes_projets"]:
-        ligne = next((l for s, l in ordre_themes if s not in ("autre", "formation") and contient(l, t)), None)
+        ligne = next((l for s, l in ordre_themes if s not in ("autre", "formation")
+                      and any(contient(l, x) for x in [t, *THEMES_ANGLAIS.get(t, [])])), None)
         if ligne:
             donnees["projets"][0]["themes"].append(t)
             preuves[f"Thème « {t} »"] = ligne
@@ -409,7 +482,7 @@ def lire_par_regles(texte: str, poste: dict, aujourd_hui: date | None = None) ->
     # une certification doit être citée comme telle : « Azure » dans un projet n'en est pas une
     lignes_certif = [l for s, l in lignes if s == "certifications" or "certifi" in simple(l)]
     for c in suggestions("certifications", categorie, poste.get("certifications_utiles", []), enregistrees=False):
-        ligne = next((l for l in lignes_certif if contient(l, c)), None)
+        ligne = next((l for l in lignes_certif if contient(l, c) or c == "Scrum" and "scrummaster" in simple(l)), None)
         if ligne:
             donnees["certifications"].append(c)
             preuves[f"Certification « {c} »"] = ligne
@@ -558,7 +631,7 @@ def controler_ia(brut: dict, texte: str, poste: dict, aujourd_hui: date | None =
             continue
         debut, fin = _date_ia(x.get("debut"), False, aujourd_hui), _date_ia(x.get("fin"), True, aujourd_hui)
         if debut is None or fin is None or fin <= debut:
-            remarques.append(f"Date incomplète, non comptée dans l'expérience : « {x['extrait']} ».")
+            remarques.append(f"Durée inconnue, à ajouter aux années d'expérience : « {x['extrait']} ».")
             continue
         periodes.append((debut, min(fin, aujourd_hui.year * 12 + aujourd_hui.month)))
         extraits.append(x["extrait"].strip())
@@ -633,10 +706,11 @@ def lire_cv(contenu: bytes, poste: dict, avec_ia: bool = False, aujourd_hui: dat
                 raise
             panne = str(erreur)
     if resultat is None:
-        if not texte:
-            raise CvIllisible("ce CV est scanné et l'IA n'a pas répondu : " + panne if panne else
-                              "ce CV est scanné (image) : activez l'IA ou saisissez le profil à la main")
-        resultat = lire_par_regles(texte, poste, aujourd_hui)
+        scanne = not texte
+        resultat = lire_par_regles(texte or texte_ocr(contenu), poste, aujourd_hui)
+        if scanne:
+            resultat["lecteur"] = "règles et OCR"
+            resultat["remarques"].insert(0, "CV scanné, lu par OCR : des lettres ou des chiffres peuvent être faux.")
         if panne:
             resultat["remarques"].insert(0, f"IA indisponible : {panne}. Lecture faite par règles.")
     erreurs = valider_candidat(resultat["donnees"])

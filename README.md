@@ -69,13 +69,14 @@ exemple est fourni : `docs/exemples/cv_fictif.pdf`.
 - Le lecteur relève des faits (dates, diplômes, compétences citées) ; les années d'expérience et le
   Bac+N sont calculés par le code. Un diplôme en cours n'est pas compté comme obtenu.
 - Chaque valeur est affichée avec l'extrait du CV qui la justifie ; l'absent reste « non renseigné ».
-- Une compétence citée sans niveau reste vide. Un niveau estimé d'après l'usage peut être appliqué,
-  à la demande du recruteur seulement.
+- Une compétence citée sans niveau reçoit un niveau estimé d'après l'usage (3 : projet ou emploi ;
+  2 : simple mention), signalé « à confirmer » et désactivable. Une estimation ne peut pas écarter un
+  candidat : si elle déclenchait un veto, le champ reste « non renseigné ».
 - L'entretien n'est jamais déduit d'un CV. La lecture ne note pas et ne choisit pas.
 - Le fichier PDF n'est pas conservé par l'application.
 
-Deux lecteurs : **par règles** (toujours disponible, rien n'est envoyé) et **par IA**, qui voit le
-texte et l'image des pages et lit donc aussi les CV scannés. Si l'IA échoue, les règles prennent le relais.
+Deux lecteurs : **par règles** (toujours disponible, rien n'est envoyé ; les CV scannés passent par
+l'OCR Tesseract, à installer en local) et **par IA**, qui voit le texte et l'image des pages. Si l'IA échoue, les règles prennent le relais.
 
 ### Activer Gemini
 
@@ -99,13 +100,14 @@ Mesure sur 20 CV fictifs (4 profils, 5 mises en page, 12 champs par CV) :
 
 | Mise en page | Règles |
 |---|---|
-| Simple, deux colonnes, dates à droite | 144/144 |
-| Anglais | 45/48 |
-| Scanné | 0/48 (refusé) |
-| **Total** | **189/240 (78,8 %)** |
+| Simple, deux colonnes, dates à droite, anglais | 192/192 |
+| Scanné (OCR) | 46/48 |
+| **Total** | **238/240 (99,2 %)** |
 
-Ces CV ont été écrits avec le lecteur : les règles feront moins bien sur des CV réels. La mesure par IA
-reste à faire avec une clé.
+Ces 20 CV ont servi à régler le lecteur. Contrôle plus honnête, sur 8 CV écrits ensuite
+(`python mesurer_cv.py --controle`) : **92/96 (95,8 %) au premier essai**, avant de corriger les
+4 erreurs trouvées. Tous ces CV sont fictifs, courts et de même auteur : de vrais CV feront sans doute
+moins bien. La mesure par IA reste à faire avec une clé.
 
 ## Les agents
 
@@ -190,12 +192,13 @@ Ces candidats sont fictifs : les chiffres décrivent le système, pas de vrais r
 | `recrutement/catalogue.py` | suggestions proposées dans les formulaires |
 | `recrutement/importation.py` | import de candidats (CSV, Excel) |
 | `recrutement/lecture_cv.py` | lecture des CV en PDF (règles ou IA) |
+| `recrutement/espaces.py` | données séparées par visiteur, en ligne |
 | `recrutement/presentation.py` | messages en français |
 | `app.py` | interface Streamlit |
 | `recrutement/demonstration.py` | scénario pédagogique et données aléatoires |
 | `lancer_session.py` | lancement d'une session |
 | `experience.py` | négociation comparée au vote simple |
-| `cv_fictifs.py`, `mesurer_cv.py` | CV fictifs et mesure de la lecture |
+| `cv_fictifs.py`, `cv_controle.py`, `mesurer_cv.py` | CV fictifs et mesure de la lecture |
 
 ## Tests
 
@@ -211,8 +214,10 @@ Ces candidats sont fictifs : les chiffres décrivent le système, pas de vrais r
 - Une seule session à la fois (port 5222 fixe) : les suivantes attendent leur tour ; l'expéditeur d'un message n'est pas
   authentifié (le champ « auteur » fait foi).
 - La lecture des CV peut se tromper, surtout par règles sur une mise en page inhabituelle : la
-  vérification humaine est nécessaire. Sans IA, les CV scannés sont refusés.
-- La base est partagée par tous les visiteurs de l'application, sans compte utilisateur.
+  vérification humaine est nécessaire.
+- En ligne, chaque visiteur a son espace, retrouvé par l'adresse de la page (`?espace=…`) : ce n'est
+  pas un compte, et toute personne qui a l'adresse y accède. Les données peuvent être effacées à chaque
+  mise à jour du site, et le sont après 7 jours sans utilisation.
 - La surqualification n'est pas prise en compte.
 - Le scénario pédagogique a été construit pour provoquer un désaccord ; les données
   aléatoires ne le sont pas et servent seulement à tester.
